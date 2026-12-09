@@ -1,0 +1,57 @@
+name: rj-interview
+x-app: &app
+  image: rj-interview:local
+  build:
+    context: .
+    dockerfile: Dockerfile.local
+    args:
+      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-http://127.0.0.1:54321}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-dummy-anon-key}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      NEXT_PUBLIC_VOICE_RELAY_URL: ${NEXT_PUBLIC_VOICE_RELAY_URL:-ws://localhost:8766}
+      NEXT_PUBLIC_OPENAI_VOICE_RELAY_URL: ${NEXT_PUBLIC_OPENAI_VOICE_RELAY_URL:-ws://localhost:8767}
+      NEXT_PUBLIC_VOICE_RELAY_PRIMARY: ${NEXT_PUBLIC_VOICE_RELAY_PRIMARY:-voice}
+  env_file:
+    - path: .env
+      required: false
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  init: true
+  restart: unless-stopped
+
+services:
+  web:
+    <<: *app
+    environment:
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      SUPABASE_URL: ${DOCKER_SUPABASE_URL:-http://host.docker.internal:54321}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-dummy-anon-key}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-dummy-service-role-key}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://postgres:postgres@host.docker.internal:54322/postgres}
+    ports:
+      - "${WEB_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+  voice-relay:
+    <<: *app
+    profiles: [voice]
+    command: ["node", "--import", "tsx", "server/voice-relay.ts"]
+    environment:
+      VOICE_RELAY_PORT: "8766"
+      VOICE_RELAY_HOST: "0.0.0.0"
+    ports:
+      - "${WEB_BIND_ADDRESS:-127.0.0.1}:8766:8766"
+
+  openai-voice-relay:
+    <<: *app
+    profiles: [openai-voice]
+    command: ["node", "--import", "tsx", "server/openai-voice-relay.ts"]
+    environment:
+      OPENAI_VOICE_RELAY_PORT: "8767"
+    ports:
+      - "${WEB_BIND_ADDRESS:-127.0.0.1}:8767:8767"
