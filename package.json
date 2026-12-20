@@ -27,7 +27,8 @@
     "dev:voice": "npx tsx server/voice-relay.ts",
     "dev:openai-voice": "npx tsx server/openai-voice-relay.ts",
     "dev:local": "node scripts/dev-local.mjs",
-    "audit:dependencies": "npm audit --registry=https://registry.npmjs.org"
+    "audit:dependencies": "npm audit --registry=https://registry.npmjs.org",
+    "test:production": "node scripts/ci/run-node-tests-json.mjs --out reports/verification-test-report.json tests/production-kernel.test.ts tests/server-auth-guard.test.ts tests/verify-pr-evidence.test.ts"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "^0.18.1",

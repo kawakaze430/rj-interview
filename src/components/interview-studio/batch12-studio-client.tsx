@@ -1,0 +1,128 @@
+"use client";
+
+import React from "react";
+import {
+  InteractiveStudioConsole,
+  type StudioFeatureConfig,
+} from "./interactive-studio-console";
+
+const FEATURES: readonly StudioFeatureConfig[] = [
+  {
+    id: "R04-F56",
+    label: "Low-Bandwidth Recovery",
+    endpoint: "/api/v2/rj_interview/low-bandwidth-audio-first-resilience-recovery",
+    sampleBody: {
+      candidateSessionId: "sess-bw-01",
+      networkProfile: "3G",
+      disconnectDurationSec: 45,
+      bufferedTurnIds: ["t1", "t2", "t3"],
+      replayedTurnIds: ["t1", "t2", "t3"],
+      codeSnapshotSha256: "abc123",
+      reconnectedCodeSnapshotSha256: "abc123",
+      lastQuestionId: "q-sysdesign-02",
+    },
+    patchBody: (row, notes, simulateDegraded) => ({
+      id: row.id,
+      expectedVersion: row.version,
+      reviewerNotes: notes,
+      simulateDegraded,
+    }),
+  },
+  {
+    id: "R04-F57",
+    label: "90/180-Day Predictive Validity",
+    endpoint: "/api/v2/rj_interview/post-hire-90-180-day-predictive-validity-tracker",
+    sampleBody: {
+      rubricDimensionKey: "system_design_rigor",
+      horizonDays: 180,
+      cohortSamples: [
+        { anonymizedHireId: "h-1", interviewScore: 92, hrisPerformanceRating: 4.8 },
+        { anonymizedHireId: "h-2", interviewScore: 84, hrisPerformanceRating: 4.2 },
+        { anonymizedHireId: "h-3", interviewScore: 71, hrisPerformanceRating: 3.4 },
+        { anonymizedHireId: "h-4", interviewScore: 60, hrisPerformanceRating: 2.7 },
+        { anonymizedHireId: "h-5", interviewScore: 88, hrisPerformanceRating: 4.5 },
+      ],
+    },
+    patchBody: (row, notes, simulateDegraded) => ({
+      id: row.id,
+      expectedVersion: row.version,
+      reviewerNotes: notes,
+      simulateDegraded,
+    }),
+  },
+  {
+    id: "R04-F58",
+    label: "Career-Ladder Mapper (L3–L8)",
+    endpoint: "/api/v2/rj_interview/enterprise-career-ladder-leveling-mapper-l3-l8",
+    sampleBody: {
+      candidateSessionId: "sess-lvl-01",
+      track: "ENGINEERING",
+      targetLevel: "L6",
+      competencies: [
+        { competencyKey: "architecture", scorePct: 86, weight: 0.4 },
+        { competencyKey: "execution", scorePct: 82, weight: 0.35 },
+        { competencyKey: "leadership", scorePct: 79, weight: 0.25 },
+      ],
+    },
+    patchBody: (row, notes, simulateDegraded) => ({
+      id: row.id,
+      expectedVersion: row.version,
+      reviewerNotes: notes,
+      simulateDegraded,
+    }),
+  },
+  {
+    id: "R04-F59",
+    label: "DB Query-Plan Tuning Lab",
+    endpoint: "/api/v2/rj_interview/live-db-query-plan-concurrency-tuning-lab",
+    sampleBody: {
+      candidateSessionId: "sess-db-01",
+      engine: "POSTGRES_17",
+      rowCountSeeded: 10000000,
+      baselineP95Ms: 850,
+      optimizedP95Ms: 120,
+      deadlocksBefore: 3,
+      deadlocksAfter: 0,
+      indexesAdded: ["idx_orders_tenant_created"],
+      benchmarkDurationMs: 2400,
+    },
+    patchBody: (row, notes, simulateDegraded) => ({
+      id: row.id,
+      expectedVersion: row.version,
+      reviewerNotes: notes,
+      simulateDegraded,
+    }),
+  },
+  {
+    id: "R04-F60",
+    label: "Silver-Medalist Feedback Pool",
+    endpoint: "/api/v2/rj_interview/automated-candidate-feedback-silver-medalist-pool",
+    sampleBody: {
+      candidateId: "cand-silver-01",
+      roleFamily: "Staff Backend Engineering",
+      finalScorePct: 84,
+      strengths: ["Clear trade-off analysis", "Strong database intuition"],
+      growthAreas: ["Multi-region failover practice"],
+      proposedFeedbackDraft: "Thank you for interviewing; we appreciated your thoughtful systems walkthrough.",
+      legalTemplateId: "tpl-std-v3",
+      targetCrmPoolKey: "silver-staff-backend",
+    },
+    patchBody: (row, notes, simulateDegraded) => ({
+      id: row.id,
+      expectedVersion: row.version,
+      reviewerNotes: notes,
+      simulateDegraded,
+    }),
+  },
+];
+
+export function Batch12StudioClient() {
+  return (
+    <InteractiveStudioConsole
+      title='Outcomes & Predictive Analytics'
+      subtitle='Low-bandwidth recovery, 90/180-day predictive validity, L3–L8 career-ladder mapping, DB query-plan tuning, and silver-medalist pools.'
+      batchLabel='Batch 12 · R04-F56 – R04-F60'
+      features={FEATURES}
+    />
+  );
+}
