@@ -1,0 +1,238 @@
+import {
+  computeSha256Hex,
+  DomainError,
+  validateAndSortDag,
+  verifyEd25519Signature,
+  type CoreStateRepository,
+} from "../shared/production_kernel";
+import { createSupabaseStateRepository } from "../shared/supabase_state_repository";
+import type {
+  AuditChainLink,
+  CreateQuestionBankInput,
+  GroundedInterviewQuestion,
+  QuestionBankPayload,
+  ResumeClaim,
+  UpdateQuestionBankInput,
+} from "./r19_resume_grounded_question_bank_schema";
+
+export function createQuestionBankSupabaseRepository(): CoreStateRepository<QuestionBankPayload> {
+  return createSupabaseStateRepository<QuestionBankPayload>(
+    "rj_interview_core_f05_state_f05",
+  );
+}
+
+function redactPii(text: string): string {
+  return text
+    .replace(/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "[REDACTED_TOKEN]")
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[REDACTED_EMAIL]")
+    .replace(/\b\d{3}-\d{2}-\d{4}\b/g, "[REDACTED_SSN]")
+    .replace(/\b(?:\d[ -]*?){13,19}\b/g, "[REDACTED_CREDIT_CARD]")
+    .replace(/\+?\d[\d\s\-()]{7,}\d/g, "[REDACTED_PHONE]");
+}
+
+function generateGroundedQuestions(
+  claims: ResumeClaim[],
+  targetRole: string,
+  blindRedaction: boolean,
+  degradedMode: boolean,
+): GroundedInterviewQuestion[] {
+  return claims.map((claim, idx) => {
+    const cleanExcerpt = blindRedaction ? redactPii(claim.excerpt) : claim.excerpt;
+    const skillFocus = claim.skills.slice(0, 3).join(", ");
+    const prompt = degradedMode
+      ? `[Deterministic Fallback] Walk through your ${claim.section} work (${skillFocus}): "${cleanExcerpt.slice(0, 120)}". What trade-offs did you make?`
+      : `For the ${targetRole} role, deep-dive into your ${claim.section} claim involving ${skillFocus} ("${cleanExcerpt.slice(0, 140)}"). How did you measure impact and handle failure modes?`;
+
+    return {
+      questionId: `q-${idx + 1}-${claim.claimId}`,
+      claimId: claim.claimId,
+      prompt,
+      expectedSignals: [
+        `Concrete architecture/metrics for ${skillFocus}`,
+        "Clear personal ownership and trade-off justification",
+        "Failure-mode mitigation and post-incident validation",
+      ],
+      groundedDigest: computeSha256Hex({
+        claimId: claim.claimId,
+        cleanExcerpt,
+        skills: claim.skills,
+      }),
+    };
+  });
+}
+
+function computeAuditEntryHash(entry: {
+  sequence: number;
+  prevHash: string;
+  action: string;
+  recordedAt: string;
+}): string {
+  return computeSha256Hex({
+    sequence: entry.sequence,
+    prevHash: entry.prevHash,
+    action: entry.action,
+    recordedAt: entry.recordedAt,
+  });
+}
+
+function appendAuditLink(
+  chain: AuditChainLink[],
+  action: string,
+  payloadDigest: string,
+): AuditChainLink[] {
+  void payloadDigest;
+  const prevHash = chain.length > 0 ? chain[chain.length - 1].entryHash : "0".repeat(64);
+  const sequence = chain.length + 1;
+  const recordedAt = new Date().toISOString();
+  const entryHash = computeAuditEntryHash({
+    sequence,
+    prevHash,
+    action,
+    recordedAt,
+  });
+  return [
+    ...chain,
+    { sequence, prevHash, entryHash, action, recordedAt },
+  ];
+}
+
+export function verifyAuditChainIntegrity(chain: AuditChainLink[]): boolean {
+  if (chain.length === 0) return false;
+  for (let i = 0; i < chain.length; i += 1) {
+    const entry = chain[i];
+    const expectedPrev = i === 0 ? "0".repeat(64) : chain[i - 1].entryHash;
+    if (entry.prevHash !== expectedPrev) return false;
+    if (entry.sequence !== i + 1) return false;
+    if (!/^[a-f0-9]{64}$/.test(entry.entryHash)) return false;
+    const expectedEntryHash = computeAuditEntryHash({
+      sequence: entry.sequence,
+      prevHash: entry.prevHash,
+      action: entry.action,
+      recordedAt: entry.recordedAt,
+    });
+    if (entry.entryHash !== expectedEntryHash) return false;
+  }
+  return true;
+}
+
+export function evaluateQuestionBankPolicy(
+  input: CreateQuestionBankInput,
+  degradedMode: boolean,
+  fallbackReason?: string,
+): QuestionBankPayload {
+  const evaluatedRuleOrder = validateAndSortDag(
+    input.policyRules.map((r) => ({ id: r.id, dependsOn: r.dependsOn })),
+    32,
+  );
+
+  // Fail-closed Ed25519 signature verification whenever signature or public key is supplied
+  let signatureVerified = false;
+  if (input.ed25519SignatureBase64 || input.ed25519PublicKeyPem) {
+    if (!input.ed25519SignatureBase64 || !input.ed25519PublicKeyPem) {
+      throw new DomainError(
+        "SIGNATURE_VERIFICATION_FAILED",
+        "Both ed25519SignatureBase64 and ed25519PublicKeyPem are required for cryptographic verification.",
+        403,
+      );
+    }
+    const valid = verifyEd25519Signature(
+      input.resumeDigestSha256,
+      input.ed25519SignatureBase64,
+      input.ed25519PublicKeyPem,
+    );
+    if (!valid) {
+      throw new DomainError(
+        "SIGNATURE_VERIFICATION_FAILED",
+        "Ed25519 cryptographic digest verification failed (fail-closed).",
+        403,
+      );
+    }
+    signatureVerified = true;
+  }
+
+  const sanitizedClaims = input.blindRedaction
+    ? input.claims.map((c) => ({ ...c, excerpt: redactPii(c.excerpt) }))
+    : input.claims;
+
+  const questions = generateGroundedQuestions(
+    sanitizedClaims,
+    input.targetRole,
+    input.blindRedaction,
+    degradedMode,
+  );
+
+  const payloadDigest = computeSha256Hex({
+    resumeDigestSha256: input.resumeDigestSha256,
+    evaluatedRuleOrder,
+    questions,
+    signatureVerified,
+  });
+
+  const auditChain = appendAuditLink([], "CREATE_GROUNDED_BANK", payloadDigest);
+
+  return {
+    resumeDigestSha256: input.resumeDigestSha256.toLowerCase(),
+    targetRole: input.targetRole,
+    blindRedaction: input.blindRedaction,
+    claims: sanitizedClaims,
+    policyRules: input.policyRules,
+    evaluatedRuleOrder,
+    signatureVerified,
+    questions,
+    auditChain,
+    degradedMode,
+    ...(fallbackReason ? { fallbackReason } : {}),
+  };
+}
+
+export function updateQuestionBankPolicy(
+  existing: QuestionBankPayload,
+  input: UpdateQuestionBankInput,
+  degradedMode: boolean,
+  fallbackReason?: string,
+): QuestionBankPayload {
+  const policyRules = input.policyRules ?? existing.policyRules;
+  const evaluatedRuleOrder = validateAndSortDag(
+    policyRules.map((r) => ({ id: r.id, dependsOn: r.dependsOn })),
+    32,
+  );
+
+  const rawClaims = input.claims ?? existing.claims;
+  const sanitizedClaims = existing.blindRedaction
+    ? rawClaims.map((c) => ({ ...c, excerpt: redactPii(c.excerpt) }))
+    : rawClaims;
+
+  const questions = generateGroundedQuestions(
+    sanitizedClaims,
+    existing.targetRole,
+    existing.blindRedaction,
+    degradedMode,
+  );
+
+  const payloadDigest = computeSha256Hex({
+    resumeDigestSha256: existing.resumeDigestSha256,
+    evaluatedRuleOrder,
+    questions,
+    reviewerApprovalNote: input.reviewerApprovalNote ?? existing.reviewerApprovalNote ?? "",
+  });
+
+  const auditChain = appendAuditLink(
+    existing.auditChain,
+    "UPDATE_GROUNDED_BANK",
+    payloadDigest,
+  );
+
+  return {
+    ...existing,
+    claims: sanitizedClaims,
+    policyRules,
+    evaluatedRuleOrder,
+    questions,
+    auditChain,
+    ...(input.reviewerApprovalNote !== undefined
+      ? { reviewerApprovalNote: input.reviewerApprovalNote }
+      : {}),
+    degradedMode,
+    ...(fallbackReason ? { fallbackReason } : {}),
+  };
+}
