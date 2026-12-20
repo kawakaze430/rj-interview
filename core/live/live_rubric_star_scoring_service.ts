@@ -1,0 +1,303 @@
+import crypto from "node:crypto";
+import type { AuthenticatedPrincipal } from "../../src/lib/server-auth-guard";
+import {
+  buildCloudEvent,
+  computeSha256Hex,
+  DomainError,
+  TenantCircuitBreaker,
+  TenantTokenBucketLimiter,
+  type CloudEventEnvelope,
+  type CoreExecutionStatus,
+  type CoreStateRepository,
+  type CoreStateRow,
+} from "../shared/production_kernel";
+import {
+  computeRubricInputFingerprint,
+  evaluateRubricDeterministic,
+  evaluateRubricFallback,
+} from "./live_rubric_star_scoring_adapter";
+import type {
+  CreateRubricEvaluationInput,
+  RubricEvaluationEventData,
+  RubricEvaluationPayload,
+  RubricEvaluationResult,
+  UpdateRubricEvaluationInput,
+} from "./live_rubric_star_scoring_schema";
+
+export const LIVE_RUBRIC_FEATURE_ID = "R04-F02" as const;
+export const LIVE_RUBRIC_EVENT_TYPE =
+  "com.vitatalent.r04.live_rubric_star_scoring.v1" as const;
+export const DEFAULT_LIVE_RUBRIC_EVENT_SOURCE =
+  "/rj-interview/v2/live-rubric-star-scoring" as const;
+
+export interface LiveRubricStarScoringServiceDeps {
+  repository: CoreStateRepository<RubricEvaluationPayload>;
+  circuitBreaker?: TenantCircuitBreaker;
+  rateLimiter?: TenantTokenBucketLimiter;
+  eventSource?: string;
+}
+
+export class LiveRubricStarScoringService {
+  private readonly repository: CoreStateRepository<RubricEvaluationPayload>;
+  private readonly circuitBreaker: TenantCircuitBreaker;
+  private readonly rateLimiter: TenantTokenBucketLimiter;
+  private readonly eventSource: string;
+
+  constructor(deps: LiveRubricStarScoringServiceDeps) {
+    this.repository = deps.repository;
+    this.circuitBreaker = deps.circuitBreaker ?? new TenantCircuitBreaker();
+    this.rateLimiter = deps.rateLimiter ?? new TenantTokenBucketLimiter();
+    this.eventSource = deps.eventSource ?? DEFAULT_LIVE_RUBRIC_EVENT_SOURCE;
+  }
+
+  private buildEvaluationCloudEvent(
+    row: CoreStateRow<RubricEvaluationPayload>,
+    replayed: boolean,
+  ): CloudEventEnvelope<RubricEvaluationEventData> {
+    const payload = row.payload_json;
+    return buildCloudEvent<RubricEvaluationEventData>({
+      source: this.eventSource,
+      type: LIVE_RUBRIC_EVENT_TYPE,
+      subject: row.id,
+      tenantId: row.tenant_id,
+      auditChecksum: row.audit_checksum,
+      data: {
+        evaluationId: row.id,
+        sessionId: payload.sessionId,
+        roleLevel: payload.roleLevel,
+        overallScore: payload.overallScore,
+        starCompositeScore: payload.starCompositeScore,
+        weightedRubricScore: payload.weightedRubricScore,
+        recommendationBand: payload.recommendationBand,
+        degradedMode: row.status === "DEGRADED" || payload.degradedMode,
+        replayed,
+        version: row.version,
+      },
+    });
+  }
+
+  async execute(
+    principal: AuthenticatedPrincipal,
+    input: CreateRubricEvaluationInput,
+    idempotencyKey?: string,
+  ): Promise<RubricEvaluationResult> {
+    const rateCheck = this.rateLimiter.consume(principal.tenantId, 1);
+    if (!rateCheck.allowed) {
+      throw new DomainError(
+        "RATE_LIMIT_EXCEEDED",
+        "Per-tenant rate limit exceeded for live rubric scoring.",
+        429,
+        {
+          remaining: rateCheck.remaining,
+          retryAfterSeconds: rateCheck.retryAfterSeconds,
+        },
+      );
+    }
+
+    const resolvedIdempotencyKey =
+      idempotencyKey?.trim() ||
+      input.idempotencyKey?.trim() ||
+      computeRubricInputFingerprint(input);
+
+    const existing = await this.repository.findByIdempotencyKey(
+      principal.tenantId,
+      resolvedIdempotencyKey,
+    );
+    if (existing) {
+      const degradedMode =
+        existing.status === "DEGRADED" || existing.payload_json.degradedMode;
+      return {
+        row: existing,
+        replayed: true,
+        degradedMode,
+        cloudEvent: this.buildEvaluationCloudEvent(existing, true),
+      };
+    }
+
+    const shouldUseFallback =
+      Boolean(input.simulateDegraded) ||
+      this.circuitBreaker.isOpen(principal.tenantId);
+
+    let payload: RubricEvaluationPayload;
+    if (shouldUseFallback) {
+      payload = evaluateRubricFallback(input);
+    } else {
+      try {
+        payload = evaluateRubricDeterministic(input);
+        this.circuitBreaker.recordSuccess(principal.tenantId);
+      } catch {
+        this.circuitBreaker.recordFailure(principal.tenantId);
+        payload = evaluateRubricFallback(input);
+      }
+    }
+
+    const status: CoreExecutionStatus = payload.degradedMode
+      ? "DEGRADED"
+      : "COMPLETED";
+    const resourceId = crypto.randomUUID();
+    const auditChecksum = computeSha256Hex({
+      id: resourceId,
+      tenant_id: principal.tenantId,
+      actor_id: principal.actorId,
+      idempotency_key: resolvedIdempotencyKey,
+      status,
+      version: 1,
+      payload,
+    });
+
+    const row = await this.repository.insert({
+      id: resourceId,
+      tenant_id: principal.tenantId,
+      actor_id: principal.actorId,
+      idempotency_key: resolvedIdempotencyKey,
+      status,
+      payload_json: payload,
+      audit_checksum: auditChecksum,
+    });
+
+    await this.repository.recordUsage({
+      tenant_id: principal.tenantId,
+      actor_id: principal.actorId,
+      feature_id: LIVE_RUBRIC_FEATURE_ID,
+      resource_id: row.id,
+      units_consumed: 1,
+      event_type: LIVE_RUBRIC_EVENT_TYPE,
+      audit_checksum: row.audit_checksum,
+    });
+
+    return {
+      row,
+      replayed: false,
+      degradedMode: payload.degradedMode,
+      cloudEvent: this.buildEvaluationCloudEvent(row, false),
+    };
+  }
+
+  async list(
+    principal: AuthenticatedPrincipal,
+    limit = 50,
+  ): Promise<CoreStateRow<RubricEvaluationPayload>[]> {
+    return this.repository.listByTenant(principal.tenantId, limit);
+  }
+
+  async getById(
+    principal: AuthenticatedPrincipal,
+    id: string,
+  ): Promise<CoreStateRow<RubricEvaluationPayload>> {
+    const row = await this.repository.findById(principal.tenantId, id);
+    if (!row) {
+      throw new DomainError(
+        "NOT_FOUND",
+        "Rubric evaluation not found.",
+        404,
+        { id },
+      );
+    }
+    return row;
+  }
+
+  async update(
+    principal: AuthenticatedPrincipal,
+    input: UpdateRubricEvaluationInput,
+  ): Promise<CoreStateRow<RubricEvaluationPayload>> {
+    const existing = await this.repository.findById(
+      principal.tenantId,
+      input.id,
+    );
+    if (!existing) {
+      throw new DomainError(
+        "CONFLICT",
+        "Rubric evaluation not found or version mismatch.",
+        409,
+        {
+          id: input.id,
+          expectedVersion: input.expectedVersion,
+        },
+      );
+    }
+
+    if (existing.version !== input.expectedVersion) {
+      throw new DomainError(
+        "CONFLICT",
+        `Optimistic lock conflict: expected version ${input.expectedVersion}, found ${existing.version}.`,
+        409,
+        {
+          id: input.id,
+          expectedVersion: input.expectedVersion,
+          currentVersion: existing.version,
+        },
+      );
+    }
+
+    const mergedInput: CreateRubricEvaluationInput = {
+      sessionId: existing.payload_json.sessionId,
+      roleLevel: existing.payload_json.roleLevel,
+      candidateResponse:
+        input.candidateResponse ?? existing.payload_json.candidateResponse,
+      rubricCriteria:
+        input.rubricCriteria ?? existing.payload_json.rubricCriteria,
+      reviewerNotes:
+        input.reviewerNotes !== undefined
+          ? input.reviewerNotes
+          : (existing.payload_json.reviewerNotes ?? undefined),
+      simulateDegraded: this.circuitBreaker.isOpen(principal.tenantId),
+    };
+
+    const recomputedPayload = mergedInput.simulateDegraded
+      ? evaluateRubricFallback(mergedInput)
+      : evaluateRubricDeterministic(mergedInput);
+
+    const status: CoreExecutionStatus = recomputedPayload.degradedMode
+      ? "DEGRADED"
+      : "COMPLETED";
+    const nextVersion = input.expectedVersion + 1;
+    const auditChecksum = computeSha256Hex({
+      id: existing.id,
+      tenant_id: principal.tenantId,
+      actor_id: principal.actorId,
+      idempotency_key: existing.idempotency_key,
+      status,
+      version: nextVersion,
+      payload: recomputedPayload,
+    });
+
+    const updated = await this.repository.updateWithOptimisticLock({
+      tenantId: principal.tenantId,
+      id: input.id,
+      expectedVersion: input.expectedVersion,
+      status,
+      payload_json: recomputedPayload,
+      audit_checksum: auditChecksum,
+    });
+
+    if (!updated) {
+      throw new DomainError(
+        "CONFLICT",
+        "Optimistic lock conflict while updating rubric evaluation.",
+        409,
+        {
+          id: input.id,
+          expectedVersion: input.expectedVersion,
+        },
+      );
+    }
+
+    return updated;
+  }
+
+  async remove(
+    principal: AuthenticatedPrincipal,
+    id: string,
+  ): Promise<{ deleted: true; id: string }> {
+    const deleted = await this.repository.deleteById(principal.tenantId, id);
+    if (!deleted) {
+      throw new DomainError(
+        "NOT_FOUND",
+        "Rubric evaluation not found.",
+        404,
+        { id },
+      );
+    }
+    return { deleted: true, id };
+  }
+}
