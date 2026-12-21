@@ -355,12 +355,23 @@ function tokenizeText(text: string): string[] {
   return unique;
 }
 
-function computeDimensionScore(lowerText: string, cues: readonly string[]): number {
+const NON_WORD_CHARS = new RegExp("[^\\p{L}\\p{M}\\p{N}]+", "gu");
+
+function normalizeStarEvidence(text: string): string {
+  // Keep sentence and turn boundaries. A cue phrase cannot span two separate answers.
+  return text.toLowerCase().split(/[.!?;\n]+/g).map(
+    (clause) => ` ${clause.replace(NON_WORD_CHARS, " ").trim()} `,
+  ).join("|");
+}
+
+function computeDimensionScore(
+  evidence: string,
+  hasNumericPercent: boolean,
+  cues: readonly string[],
+): number {
   let hits = 0;
-  for (let i = 0; i < cues.length; i += 1) {
-    if (lowerText.indexOf(cues[i]) !== -1) {
-      hits += 1;
-    }
+  for (const cue of cues) {
+    if (cue === "%" ? hasNumericPercent : evidence.includes(` ${cue} `)) hits += 1;
   }
   return Number(Math.min(1, hits / 3).toFixed(2));
 }
@@ -369,11 +380,13 @@ function analyzeStarCoverage(
   combinedAnswer: string,
   candidateSignals: readonly string[],
 ): StarCoverageSnapshot {
-  const lowerText = `${combinedAnswer} ${candidateSignals.join(" ")}`.toLowerCase();
-  const situation = computeDimensionScore(lowerText, STAR_CUES.SITUATION);
-  const task = computeDimensionScore(lowerText, STAR_CUES.TASK);
-  const action = computeDimensionScore(lowerText, STAR_CUES.ACTION);
-  const result = computeDimensionScore(lowerText, STAR_CUES.RESULT);
+  const source = [combinedAnswer, ...candidateSignals].join("\n");
+  const evidence = normalizeStarEvidence(source);
+  const hasNumericPercent = /\d[ \t]*%/.test(source);
+  const situation = computeDimensionScore(evidence, hasNumericPercent, STAR_CUES.SITUATION);
+  const task = computeDimensionScore(evidence, hasNumericPercent, STAR_CUES.TASK);
+  const action = computeDimensionScore(evidence, hasNumericPercent, STAR_CUES.ACTION);
+  const result = computeDimensionScore(evidence, hasNumericPercent, STAR_CUES.RESULT);
 
   const pairs: Array<{ dim: StarDimension; score: number }> = [
     { dim: "SITUATION", score: situation },
