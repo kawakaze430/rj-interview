@@ -91,6 +91,18 @@ export type CoreStateTableName =
 /** @deprecated Use CoreStateTableName for Batch 2+ tables. */
 export type Batch1TableName = CoreStateTableName;
 
+export type AtomicUsageStateTable =
+  | "rj_interview_core_f01_state_f01"
+  | "rj_interview_core_f02_state_f02";
+
+export interface AtomicUsageStateRepository<TPayload> extends CoreStateRepository<TPayload> {
+  /** Caller supplies the fingerprint of the original validated create request. */
+  insertWithUsage(
+    input: Parameters<CoreStateRepository<TPayload>["insert"]>[0],
+    usage: { units: number; eventType: string; requestFingerprint: string },
+  ): Promise<{ row: CoreStateRow<TPayload>; replayed: boolean }>;
+}
+
 export class SupabaseCoreStateRepository<TPayload = Record<string, unknown>>
   implements CoreStateRepository<TPayload>
 {
@@ -218,6 +230,28 @@ export class SupabaseCoreStateRepository<TPayload = Record<string, unknown>>
     return data as CoreStateRow<TPayload>;
   }
 
+  async insertWithUsage(
+    input: Parameters<CoreStateRepository<TPayload>["insert"]>[0],
+    usage: { units: number; eventType: string; requestFingerprint: string },
+  ): Promise<{ row: CoreStateRow<TPayload>; replayed: boolean }> {
+    const client = await this.getClient();
+    const { data, error } = await client.rpc("rj_interview_core_insert_with_usage", {
+      p_table_name: this.tableName,
+      p_state: input,
+      p_units: usage.units,
+      p_event_type: usage.eventType,
+      p_request_fingerprint: usage.requestFingerprint,
+    });
+
+    if (error?.code === "P0409") {
+      throw new DomainError("IDEMPOTENCY_CONFLICT", "Idempotency key belongs to a different or unverifiable request.", 409);
+    }
+    if (error || !data || typeof data.replayed !== "boolean" || !data.row?.id) {
+      throw new DomainError("DB_WRITE_FAILED", "Could not save state and usage together.", 500);
+    }
+    return { row: data.row as CoreStateRow<TPayload>, replayed: data.replayed };
+  }
+
   async updateWithOptimisticLock(input: {
     tenantId: string;
     id: string;
@@ -308,5 +342,11 @@ export class SupabaseCoreStateRepository<TPayload = Record<string, unknown>>
 export function createSupabaseStateRepository<TPayload = Record<string, unknown>>(
   tableName: CoreStateTableName,
 ): CoreStateRepository<TPayload> {
+  return new SupabaseCoreStateRepository<TPayload>(tableName);
+}
+
+export function createAtomicUsageStateRepository<TPayload = Record<string, unknown>>(
+  tableName: AtomicUsageStateTable,
+): AtomicUsageStateRepository<TPayload> {
   return new SupabaseCoreStateRepository<TPayload>(tableName);
 }

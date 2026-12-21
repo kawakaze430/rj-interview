@@ -127,4 +127,33 @@ jobs:
               tests/database/core-usage-totals.sql \
               supabase/migrations/202612210002_core_state_search.sql \
               tests/database/core-state-search.sql \
+              supabase/migrations/202612210003_core_atomic_usage.sql \
+              tests/database/core-atomic-usage.sql \
             | sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci
+      - name: Verify concurrent retries commit exactly once
+        shell: bash
+        run: |
+          out="$(mktemp -d)"
+          pids=()
+          for i in 1 2 3 4 5 6 7 8; do
+            sudo -u postgres psql -X -qAt -v ON_ERROR_STOP=1 rj_foundation_ci \
+              < tests/database/core-atomic-usage-race.sql > "$out/$i" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc false "$out"/* | awk '{s+=$1} END{print s}')" = 1
+          test "$(grep -hxc true "$out"/* | awk '{s+=$1} END{print s}')" = 7
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci <<'SQL'
+          DO $$
+          BEGIN
+            IF (SELECT count(*)
+                FROM public.rj_interview_core_usage_ledger AS usage
+                JOIN public.rj_interview_core_f02_state_f02 AS state
+                  ON state.id = usage.resource_id AND state.tenant_id = usage.tenant_id
+                WHERE state.idempotency_key = 'racing-retries'
+                  AND usage.units_consumed = 3 AND usage.feature_id = 'R04-F02') <> 1 THEN
+              RAISE EXCEPTION 'Concurrent replays must record exactly one charge';
+            END IF;
+          END;
+          $$;
+          SQL
