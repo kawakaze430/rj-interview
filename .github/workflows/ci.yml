@@ -107,6 +107,22 @@ jobs:
           CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS 'SELECT NULL::uuid';
           SQL
           cat supabase/migrations/202612180001_batch1_r04_f01_f05.sql \
+              supabase/migrations/202612180002_batch2_r04_f06_f10.sql \
+              supabase/migrations/202612180003_batch3_r04_f11_f15.sql \
+              supabase/migrations/202612180004_batch4_r04_f16_f20.sql \
+              supabase/migrations/202612180005_batch5_r04_f21_f25.sql \
+              supabase/migrations/202612180006_batch6_r04_f26_f30.sql \
+              supabase/migrations/202612180007_batch7_r04_f31_f35.sql \
+              supabase/migrations/202612180008_batch8_r04_f36_f40.sql \
+              supabase/migrations/202612180009_batch9_r04_f41_f45.sql \
+              supabase/migrations/202612180010_batch10_r04_f46_f50.sql \
+              supabase/migrations/202612180011_batch11_r04_f51_f55.sql \
+              supabase/migrations/202612180012_batch12_r04_f56_f60.sql \
+              supabase/migrations/202612180013_batch13_r04_f61_f65.sql \
+              supabase/migrations/202612180014_batch14_r04_f66_f70.sql \
+              supabase/migrations/202612190015_remediate_running_status_and_gin_indexes.sql \
+              supabase/migrations/202612190016_batch15_r04_f71_f75.sql \
+              supabase/migrations/202612190017_batch16_r04_f76_f80.sql \
               supabase/migrations/202612210001_core_usage_totals.sql \
               tests/database/core-usage-totals.sql \
               supabase/migrations/202612210002_core_state_search.sql \

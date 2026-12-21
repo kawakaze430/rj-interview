@@ -1,7 +1,8 @@
 -- Search the tenant's eligible rows before applying the result cap.
+-- The state table's row type converts the workspace key to uuid or text.
 CREATE OR REPLACE FUNCTION public.rj_interview_core_state_search(
   p_table_name text,
-  p_tenant_id uuid,
+  p_tenant_id text,
   p_status text,
   p_search text,
   p_limit integer
@@ -104,8 +105,13 @@ BEGIN
     SELECT COALESCE(jsonb_agg(to_jsonb(items) ORDER BY items.updated_at DESC, items.id DESC), '[]'::jsonb)
     FROM (
       SELECT state.*
-      FROM public.%I AS state
-      WHERE state.tenant_id = $1
+      FROM public.%1$I AS state
+      WHERE state.tenant_id = (
+        pg_catalog.jsonb_populate_record(
+          NULL::public.%1$I,
+          pg_catalog.jsonb_build_object('tenant_id', $1)
+        )
+      ).tenant_id
         AND ($2 IS NULL OR state.status = $2)
         AND (
           strpos(lower(state.id::text), lower($3)) > 0
@@ -123,5 +129,5 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.rj_interview_core_state_search(text, uuid, text, text, integer) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.rj_interview_core_state_search(text, uuid, text, text, integer) TO service_role;
+REVOKE ALL ON FUNCTION public.rj_interview_core_state_search(text, text, text, text, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rj_interview_core_state_search(text, text, text, text, integer) TO service_role;
