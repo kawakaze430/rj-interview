@@ -281,19 +281,19 @@ export class SupabaseCoreStateRepository<TPayload = Record<string, unknown>>
     featureId: string,
   ): Promise<number> {
     const client = await this.getClient();
-    const { data, error } = await client
-      .from("rj_interview_core_usage_ledger")
-      .select("units_consumed")
-      .eq("tenant_id", tenantId)
-      .eq("feature_id", featureId);
+    const { data, error } = await client.rpc("rj_interview_core_usage_total", {
+      p_tenant_id: tenantId,
+      p_feature_id: featureId,
+    });
 
     if (error) {
       throw new DomainError("DB_LEDGER_READ_FAILED", error.message, 500);
     }
-    return (data ?? []).reduce(
-      (sum, row) => sum + Number((row as { units_consumed?: number }).units_consumed ?? 0),
-      0,
-    );
+
+    if (typeof data !== "string" || !/^\d+$/.test(data) || !Number.isSafeInteger(Number(data))) {
+      throw new DomainError("DB_LEDGER_TOTAL_INVALID", "Usage total is not a safe integer.", 500);
+    }
+    return Number(data);
   }
 }
 
