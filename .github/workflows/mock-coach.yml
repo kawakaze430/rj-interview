@@ -10,6 +10,8 @@ on:
       - 'src/app/api/v2/rj_interview/ai-mock-interview-coach/**'
       - 'src/components/interview-studio/mock-coach*'
       - 'tests/r04-f01-*'
+      - 'tests/functional.test.ts'
+      - 'src/app/functional-tests/mock-coach/**'
       - 'tests/database/mock-coach-postgrest.integration.ts'
       - '.github/workflows/mock-coach.yml'
 
@@ -86,3 +88,25 @@ jobs:
           exit 1
       - name: Run coach API persistence contract
         run: node --import tsx --test tests/database/mock-coach-postgrest.integration.ts
+
+  browser:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: build-placeholder
+      SUPABASE_URL: http://127.0.0.1:54321
+      SUPABASE_ANON_KEY: build-placeholder
+      SUPABASE_SERVICE_ROLE_KEY: build-placeholder
+      GEMINI_API_KEY: build-placeholder
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: node --import tsx --test --test-concurrency=1 --test-name-pattern="mock coach browser" tests/functional.test.ts

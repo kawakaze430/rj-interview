@@ -648,3 +648,78 @@ test("interview creation preserves both drafts across tabs and allows prompt res
     assert.equal(await page.getByRole("tabpanel").count(), 1, "Only the active draft is exposed to accessibility navigation");
   } finally { await page.close(); }
 });
+
+test("mock coach browser keeps retries and drafts intact across a conflict", { timeout: 45_000 }, async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const id = "970a5979-bbc5-43d2-ad23-38d72822cc80";
+  const draft = "I coordinated the rollout and measured latency.";
+  const startKeys: string[] = [];
+  const patches: Array<{ id: string; expectedVersion: number; candidateTurn: string }> = [];
+  const first = { stepIndex: 0, stageId: "intro", coachPrompt: "Introduce yourself", guidanceScore: 80 };
+  const second = { stepIndex: 1, stageId: "example", coachPrompt: "Describe the example", guidanceScore: 80 };
+  const third = { stepIndex: 2, stageId: "reflection", coachPrompt: "Reflect on the outcome",
+    candidateTurn: draft, guidanceScore: 85 };
+  const state = (version: number) => ({ id, version, payload_json: { targetRole: "Engineer", degradedMode: false,
+    compiledExecutionOrder: ["intro", "example", "reflection"],
+    checkpoints: version === 1 ? [first] : version === 2 ? [first, second] : [first, second, third],
+  } });
+
+  try {
+    await page.route("**/api/v2/rj_interview/ai-mock-interview-coach**", async route => {
+      const request = route.request();
+      if (request.method() === "POST") {
+        startKeys.push(request.headers()["idempotency-key"]);
+        const body = request.postDataJSON();
+        assert.equal(body.targetRole, "Engineer");
+        if (startKeys.length === 1) {
+          await route.fulfill({ status: 503, json: { error: { message: "Fixture temporarily unavailable." } } });
+          return;
+        }
+        await route.fulfill({ status: 200, contentType: "text/event-stream", body:
+          "event: progress\ndata: {\"stage\":\"accepted\"}\n\n" +
+          `event: completed\ndata: ${JSON.stringify({ record: state(1) })}\n\n` });
+        return;
+      }
+      if (request.method() === "GET") {
+        assert.equal(new URL(request.url()).searchParams.get("id"), id);
+        await route.fulfill({ status: 200, json: { data: state(2) } });
+        return;
+      }
+      assert.equal(request.method(), "PATCH");
+      patches.push(request.postDataJSON());
+      if (patches.length === 1) {
+        await route.fulfill({ status: 409, json: { error: { code: "VERSION_CONFLICT" } } });
+        return;
+      }
+      await route.fulfill({ status: 200, json: { data: state(3) } });
+    });
+    await page.goto(`${baseUrl}/functional-tests/mock-coach`);
+    await page.getByLabel("Candidate name").fill("Synthetic Candidate");
+    await page.getByLabel("Target role").fill("Engineer");
+    const start = page.getByRole("button", { name: "Start interview" });
+    await start.click();
+    await waitForText(page, "Fixture temporarily unavailable.");
+    await start.click();
+    await waitForText(page, "Interview ready.");
+    assert.equal(startKeys.length, 2);
+    assert.ok(startKeys[0]);
+    assert.equal(startKeys[0], startKeys[1]);
+
+    const answer = page.getByLabel("Your answer");
+    const save = page.getByRole("button", { name: "Save answer" });
+    await answer.fill(draft);
+    await save.click();
+    await waitForText(page, "The interview changed elsewhere.", 10_000);
+    assert.equal(await answer.inputValue(), draft);
+    await save.click();
+    await waitForText(page, "Answer saved.");
+    assert.deepEqual(patches.map(({ expectedVersion }) => expectedVersion), [1, 2]);
+    assert.ok(patches.every(row => row.id === id && row.candidateTurn === draft));
+    assert.equal(await answer.inputValue(), "");
+    await page.getByText("Checkpoint history (3)", { exact: true }).click();
+    await waitForText(page, `Saved answer: ${draft}`);
+  } finally {
+    await context.close();
+  }
+});
