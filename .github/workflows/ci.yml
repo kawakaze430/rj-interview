@@ -129,6 +129,8 @@ jobs:
               tests/database/core-state-search.sql \
               supabase/migrations/202612210003_core_atomic_usage.sql \
               tests/database/core-atomic-usage.sql \
+              supabase/migrations/202612210004_core_tenant_rate_limit.sql \
+              tests/database/core-tenant-rate-limit.sql \
             | sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci
       - name: Verify concurrent retries commit exactly once
         shell: bash
@@ -157,3 +159,20 @@ jobs:
           END;
           $$;
           SQL
+      - name: Verify shared rate limiting across connections
+        shell: bash
+        run: |
+          out="$(mktemp -d)"
+          pids=()
+          for i in 1 2 3 4 5 6; do
+            sudo -u postgres psql -X -qAt -v ON_ERROR_STOP=1 rj_foundation_ci > "$out/$i" <<'SQL' &
+          SET ROLE service_role;
+          SELECT public.rj_interview_core_consume_rate_bucket(
+            '00000000-0000-0000-0000-000000000101', 'parallel-fixture', 2, 0.01, 1
+          )->>'allowed';
+          SQL
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc true "$out"/* | awk '{s+=$1} END{print s}')" = 2
+          test "$(grep -hxc false "$out"/* | awk '{s+=$1} END{print s}')" = 4
