@@ -28,6 +28,14 @@ export interface MockCoachExecutionResult {
   replayed: boolean;
 }
 
+function versionConflict(expectedVersion: number): DomainError {
+  return new DomainError(
+    "VERSION_CONFLICT",
+    `Optimistic lock conflict: expected version ${expectedVersion}.`,
+    409,
+  );
+}
+
 export class AiMockInterviewCoachService {
   private readonly circuitBreaker: TenantCircuitBreaker;
   private readonly rateLimiter: TenantTokenBucketLimiter;
@@ -154,6 +162,10 @@ export class AiMockInterviewCoachService {
       throw new DomainError("NOT_FOUND", "Mock interview coach session not found.", 404);
     }
 
+    if (existing.version !== input.expectedVersion) {
+      throw versionConflict(input.expectedVersion);
+    }
+
     const degraded =
       Boolean(input.simulateDegraded) ||
       this.circuitBreaker.isOpen(principal.tenantId);
@@ -181,11 +193,7 @@ export class AiMockInterviewCoachService {
     });
 
     if (!updated) {
-      throw new DomainError(
-        "VERSION_CONFLICT",
-        `Optimistic lock conflict: expected version ${input.expectedVersion}.`,
-        409,
-      );
+      throw versionConflict(input.expectedVersion);
     }
 
     return {
