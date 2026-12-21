@@ -5,7 +5,6 @@ import {
   type AuthLookupPort,
 } from "@/lib/server-auth-guard";
 import {
-  buildSseProgressResponse,
   DomainError,
   TenantCircuitBreaker,
   TenantTokenBucketLimiter,
@@ -19,6 +18,7 @@ import {
   type MockCoachPayload,
 } from "../../../../../../core/ai/ai_mock_interview_coach_schema";
 import { AiMockInterviewCoachService } from "../../../../../../core/ai/ai_mock_interview_coach_service";
+import { streamMockCoachCreation } from "../../../../../../core/ai/ai_mock_interview_coach_stream";
 
 function handleRouteError(err: unknown): Response {
   if (err instanceof DomainError) {
@@ -114,29 +114,17 @@ export function createMockCoachRouteHandlers(deps?: {
       const idempotencyKey =
         request.headers.get("idempotency-key")?.trim() ||
         crypto.randomUUID();
-      const result = await service.createSession(
-        auth.principal,
-        parsed.data,
-        idempotencyKey,
-      );
-
+      const createSession = () =>
+        service.createSession(auth.principal, parsed.data, idempotencyKey);
       const url = new URL(request.url);
       const wantsSse =
         url.searchParams.get("stream") === "sse" ||
         request.headers.get("accept")?.includes("text/event-stream");
       if (wantsSse) {
-        return buildSseProgressResponse([
-          { event: "progress", data: { stage: "dag_validated", percent: 50 } },
-          {
-            event: "completed",
-            data: {
-              replayed: result.replayed,
-              record: result.record,
-              event: result.event,
-            },
-          },
-        ]);
+        return streamMockCoachCreation(createSession);
       }
+
+      const result = await createSession();
 
       return noStoreJson(
         {
