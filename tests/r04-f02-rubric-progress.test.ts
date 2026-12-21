@@ -189,3 +189,55 @@ test("replays a compatible untouched legacy row but rejects unknown original inp
   version = 2;
   await assert.rejects(service.execute(principal, input, "legacy"), { code: "IDEMPOTENCY_CONFLICT" });
 });
+
+test("concurrent creates use one atomic path and report the committed evaluation", { timeout: 2000 }, async () => {
+  const base = createMockCoreStateRepository<RubricEvaluationPayload>();
+  const insert = base.insert.bind(base);
+  const recordUsage = base.recordUsage.bind(base);
+  const ready = gate();
+  const finish = gate();
+  let calls = 0;
+  let charges = 0;
+  let fingerprint = "";
+  const repo = Object.assign(base, {
+    async commitEvaluation(
+      state: Parameters<typeof insert>[0],
+      usage: { eventType: string; requestFingerprint: string },
+    ) {
+      calls += 1;
+      if (calls === 1) {
+        fingerprint = usage.requestFingerprint;
+        ready.release();
+        await finish.promise;
+        const row = await insert(state);
+        await recordUsage({ tenant_id: state.tenant_id, actor_id: state.actor_id,
+          feature_id: "R04-F02", resource_id: row.id, units_consumed: 1,
+          event_type: usage.eventType, audit_checksum: row.audit_checksum });
+        charges += 1;
+        return { row, replayed: false };
+      }
+      assert.equal(usage.requestFingerprint, fingerprint);
+      finish.release();
+      // The asynchronous fixture represents the database delivering the committed winner.
+      while (charges === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+      const row = await base.findByIdempotencyKey(state.tenant_id, state.idempotency_key);
+      assert.ok(row);
+      return { row, replayed: true };
+    },
+  });
+  repo.insert = async () => { throw new Error("separate insert is not permitted"); };
+  repo.recordUsage = async () => { throw new Error("separate usage write is not permitted"); };
+  const service = new LiveRubricStarScoringService({ repository: repo });
+  const first = service.execute(principal, input, "concurrent");
+  await ready.promise;
+  const second = service.execute(principal, input, "concurrent");
+  const [created, replay] = await Promise.all([first, second]);
+  assert.equal(calls, 2);
+  assert.equal(charges, 1);
+  assert.equal(created.replayed, false);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.row.id, created.row.id);
+  assert.equal(replay.cloudEvent.data.replayed, true);
+  await assert.rejects(service.execute({ ...principal, actorId: "another-actor" }, input, "concurrent"),
+    { code: "IDEMPOTENCY_CONFLICT" });
+});

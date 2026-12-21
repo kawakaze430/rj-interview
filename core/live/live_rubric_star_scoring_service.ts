@@ -13,6 +13,7 @@ import {
 } from "../shared/production_kernel";
 import {
   computeRubricInputFingerprint,
+  type LiveRubricRepository,
   evaluateRubricDeterministic,
   evaluateRubricFallback,
 } from "./live_rubric_star_scoring_adapter";
@@ -40,14 +41,14 @@ export interface RubricScoringProgress {
 }
 
 export interface LiveRubricStarScoringServiceDeps {
-  repository: CoreStateRepository<RubricEvaluationPayload>;
+  repository: LiveRubricRepository;
   circuitBreaker?: TenantCircuitBreaker;
   rateLimiter?: TenantTokenBucketLimiter;
   eventSource?: string;
 }
 
 export class LiveRubricStarScoringService {
-  private readonly repository: CoreStateRepository<RubricEvaluationPayload>;
+  private readonly repository: LiveRubricRepository;
   private readonly circuitBreaker: TenantCircuitBreaker;
   private readonly rateLimiter: TenantTokenBucketLimiter;
   private readonly eventSource: string;
@@ -135,7 +136,7 @@ export class LiveRubricStarScoringService {
           !existing.payload_json.degradedMode &&
           existing.payload_json.inputFingerprint === inputFingerprint &&
           existing.payload_json.reviewerNotes === reviewerNotes;
-      if (!matches) {
+      if (!matches || existing.actor_id !== principal.actorId) {
         throw new DomainError("IDEMPOTENCY_CONFLICT", IDEMPOTENCY_CONFLICT_MESSAGE, 409);
       }
       const degradedMode =
@@ -190,7 +191,7 @@ export class LiveRubricStarScoringService {
       payload,
     });
 
-    const row = await this.repository.insert({
+    const state: Parameters<CoreStateRepository<RubricEvaluationPayload>["insert"]>[0] = {
       id: resourceId,
       tenant_id: principal.tenantId,
       actor_id: principal.actorId,
@@ -198,23 +199,37 @@ export class LiveRubricStarScoringService {
       status,
       payload_json: payload,
       audit_checksum: auditChecksum,
-    });
+    };
+    let persisted: Awaited<ReturnType<NonNullable<LiveRubricRepository["commitEvaluation"]>>>;
+    if (this.repository.commitEvaluation) {
+      persisted = await this.repository.commitEvaluation(state, {
+        eventType: LIVE_RUBRIC_EVENT_TYPE,
+        requestFingerprint: computeSha256Hex({
+          actorId: principal.actorId,
+          createRequestFingerprint,
+        }),
+      });
+    } else {
+      // In-memory and custom repositories retain the existing test/injection contract.
+      const row = await this.repository.insert(state);
+      await this.repository.recordUsage({
+        tenant_id: principal.tenantId,
+        actor_id: principal.actorId,
+        feature_id: LIVE_RUBRIC_FEATURE_ID,
+        resource_id: row.id,
+        units_consumed: 1,
+        event_type: LIVE_RUBRIC_EVENT_TYPE,
+        audit_checksum: row.audit_checksum,
+      });
+      persisted = { row, replayed: false };
+    }
 
-    await this.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: LIVE_RUBRIC_FEATURE_ID,
-      resource_id: row.id,
-      units_consumed: 1,
-      event_type: LIVE_RUBRIC_EVENT_TYPE,
-      audit_checksum: row.audit_checksum,
-    });
-
+    const { row, replayed } = persisted;
     return {
       row,
-      replayed: false,
-      degradedMode: payload.degradedMode,
-      cloudEvent: this.buildEvaluationCloudEvent(row, false),
+      replayed,
+      degradedMode: row.status === "DEGRADED" || row.payload_json.degradedMode,
+      cloudEvent: this.buildEvaluationCloudEvent(row, replayed),
     };
   }
 
