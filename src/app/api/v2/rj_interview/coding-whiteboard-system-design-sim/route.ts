@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import type { AuthLookupPort } from "@/lib/server-auth-guard";
 import { authenticateServerRequest, noStoreJson } from "@/lib/server-auth-guard";
 import { createCodingWhiteboardSupabaseRepository } from "../../../../../../core/coding/coding_whiteboard_system_design_sim_adapter";
-import type { WhiteboardStatePayload } from "../../../../../../core/coding/coding_whiteboard_system_design_sim_schema";
+import { ApplyWhiteboardDeltaSchema, CreateWhiteboardSessionSchema, type WhiteboardStatePayload } from "../../../../../../core/coding/coding_whiteboard_system_design_sim_schema";
 import {
   CODING_WHITEBOARD_FEATURE_ID,
   CodingWhiteboardSimService,
@@ -16,6 +16,11 @@ import {
   buildSseProgressResponse,
   DomainError,
 } from "../../../../../../core/shared/production_kernel";
+
+import {
+  isWhiteboardSchemaV1,
+  streamWhiteboardMutation,
+} from "../../../../../../core/coding/whiteboard_mutation_stream";
 
 export interface CodingWhiteboardRouteDeps {
   repository?: CoreStateRepository<WhiteboardStatePayload>;
@@ -55,6 +60,13 @@ function handleRouteError(error: unknown): Response {
     },
     { status: 500 },
   );
+}
+
+async function encodeStreamError(error: unknown): Promise<unknown> {
+  if (error instanceof DomainError && error.status < 500) {
+    return { error: { code: error.code, message: error.message, details: error.details } };
+  }
+  return { error: { code: "INTERNAL_ERROR", message: "Whiteboard mutation failed." } };
 }
 
 async function parseJsonBody(request: Request): Promise<unknown> {
@@ -168,40 +180,32 @@ export function createCodingWhiteboardRouteHandlers(
           ? headerKey.trim()
           : crypto.randomUUID();
 
-      const result = await service.createSession(
-        auth.principal,
-        body,
-        idempotencyKey,
-      );
-
-      if (isSseRequested(request)) {
-        return buildSseProgressResponse([
-          {
-            event: "session_initializing",
-            data: {
-              featureId: CODING_WHITEBOARD_FEATURE_ID,
-              idempotencyKey,
-            },
-          },
-          {
-            event: "session_created",
-            data: {
-              session: result.row,
-              idempotentReplay: result.idempotentReplay,
-              degraded: result.degraded,
-              event: result.event,
-            },
-          },
-          {
-            event: "done",
-            data: {
-              status: result.degraded ? "degraded" : "completed",
-              id: result.row.id,
-            },
-          },
-        ]);
+      if (!isWhiteboardSchemaV1(body)) {
+        throw new DomainError("UNSUPPORTED_SCHEMA_VERSION", "Whiteboard schemaVersion must be 1.", 400);
       }
-
+      if (isSseRequested(request)) {
+        const session = CreateWhiteboardSessionSchema.safeParse(body);
+        if (!session.success) {
+          throw new DomainError("VALIDATION_ERROR", "Invalid coding whiteboard session payload.", 400, {
+            issues: session.error.issues,
+          });
+        }
+        return streamWhiteboardMutation(
+          { event: "session_initializing", data: { featureId: CODING_WHITEBOARD_FEATURE_ID, idempotencyKey } },
+          async (emit) => {
+            const result = await service.createSession(auth.principal, body, idempotencyKey);
+            emit({ event: "session_created", data: {
+              session: result.row, idempotentReplay: result.idempotentReplay,
+              degraded: result.degraded, event: result.event,
+            } });
+            emit({ event: "done", data: {
+              status: result.degraded ? "degraded" : "completed", id: result.row.id,
+            } });
+          },
+          encodeStreamError,
+        );
+      }
+      const result = await service.createSession(auth.principal, body, idempotencyKey);
       return noStoreJson(
         {
           featureId: CODING_WHITEBOARD_FEATURE_ID,
@@ -226,46 +230,42 @@ export function createCodingWhiteboardRouteHandlers(
 
     try {
       const body = await parseJsonBody(request);
-      const result = await service.applyDelta(auth.principal, body);
-
-      if (isSseRequested(request)) {
-        return buildSseProgressResponse([
-          {
-            event: "delta_reconciling",
-            data: {
-              featureId: CODING_WHITEBOARD_FEATURE_ID,
-              sessionId: result.row.id,
-              causalOrder: result.deltaResult.causalOrder,
-            },
-          },
-          {
-            event: "delta_applied",
-            data: {
-              session: result.row,
-              deltaResult: {
-                appliedOperations: result.deltaResult.appliedOperations,
-                skippedOperations: result.deltaResult.skippedOperations,
-                prunedTombstones: result.deltaResult.prunedTombstones,
-                compacted: result.deltaResult.compacted,
-                snapshotChecksum: result.deltaResult.snapshotChecksum,
-                degradedFallbackUsed: result.deltaResult.degradedFallbackUsed,
-                causalOrder: result.deltaResult.causalOrder,
-              },
-              degraded: result.degraded,
-              event: result.event,
-            },
-          },
-          {
-            event: "done",
-            data: {
-              status: result.degraded ? "degraded" : "completed",
-              id: result.row.id,
-              version: result.row.version,
-            },
-          },
-        ]);
+      if (!isWhiteboardSchemaV1(body)) {
+        throw new DomainError("UNSUPPORTED_SCHEMA_VERSION", "Whiteboard schemaVersion must be 1.", 400);
       }
-
+      if (isSseRequested(request)) {
+        // Validate the mutation before admitting it to the stream.
+        const delta = ApplyWhiteboardDeltaSchema.safeParse(body);
+        if (!delta.success) {
+          throw new DomainError("VALIDATION_ERROR", "Invalid whiteboard delta payload.", 400, {
+            issues: delta.error.issues,
+          });
+        }
+        return streamWhiteboardMutation(
+          { event: "delta_reconciling", data: { featureId: CODING_WHITEBOARD_FEATURE_ID, sessionId: delta.data.id } },
+          async (emit) => {
+            const result = await service.applyDelta(auth.principal, body);
+            const deltaResult = {
+              appliedOperations: result.deltaResult.appliedOperations,
+              skippedOperations: result.deltaResult.skippedOperations,
+              prunedTombstones: result.deltaResult.prunedTombstones,
+              compacted: result.deltaResult.compacted,
+              snapshotChecksum: result.deltaResult.snapshotChecksum,
+              degradedFallbackUsed: result.deltaResult.degradedFallbackUsed,
+              causalOrder: result.deltaResult.causalOrder,
+            };
+            emit({ event: "delta_applied", data: {
+              session: result.row, deltaResult, degraded: result.degraded, event: result.event,
+            } });
+            emit({ event: "done", data: {
+              status: result.degraded ? "degraded" : "completed",
+              id: result.row.id, version: result.row.version,
+            } });
+          },
+          encodeStreamError,
+        );
+      }
+      const result = await service.applyDelta(auth.principal, body);
       return noStoreJson({
         featureId: CODING_WHITEBOARD_FEATURE_ID,
         session: result.row,
