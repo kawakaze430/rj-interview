@@ -1,5 +1,6 @@
 import {
   computeSha256Hex,
+  DomainError,
   validateAndSortDag,
   type CoreStateRepository,
 } from "../shared/production_kernel";
@@ -66,7 +67,7 @@ export function compileMockCoachPlan(
     currentStageId: firstStageId,
     checkpoints: [checkpoint],
     degradedMode,
-    ...(fallbackReason ? { fallbackReason } : {}),
+    ...(degradedMode && fallbackReason ? { fallbackReason } : {}),
   };
 }
 
@@ -82,11 +83,17 @@ export function advanceMockCoachPlan(
     32,
   );
 
-  const currentIdx = Math.max(0, executionOrder.indexOf(existing.currentStageId));
+  if (input.currentStageId && !executionOrder.includes(input.currentStageId)) {
+    throw new DomainError(
+      "INVALID_STAGE",
+      "The requested stage is not part of the interview plan.",
+      400,
+    );
+  }
+  const currentIdx = executionOrder.indexOf(existing.currentStageId);
   const nextStageId =
-    input.currentStageId && executionOrder.includes(input.currentStageId)
-      ? input.currentStageId
-      : executionOrder[Math.min(currentIdx + 1, executionOrder.length - 1)];
+    input.currentStageId ??
+    executionOrder[Math.min(currentIdx + 1, executionOrder.length - 1)];
 
   const stageObj = stages.find((s) => s.id === nextStageId) ?? stages[0];
   const nextPrompt = degradedMode
@@ -111,13 +118,18 @@ export function advanceMockCoachPlan(
     recordedAt: new Date().toISOString(),
   };
 
-  return {
+  const nextPayload: MockCoachPayload = {
     ...existing,
     stages,
     compiledExecutionOrder: executionOrder,
     currentStageId: nextStageId,
     checkpoints: [...existing.checkpoints, checkpoint],
     degradedMode,
-    ...(fallbackReason ? { fallbackReason } : {}),
   };
+  if (degradedMode && fallbackReason) {
+    nextPayload.fallbackReason = fallbackReason;
+  } else {
+    delete nextPayload.fallbackReason;
+  }
+  return nextPayload;
 }
