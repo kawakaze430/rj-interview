@@ -30,14 +30,21 @@ function redactPii(text: string): string {
     .replace(/\+?\d[\d\s\-()]{7,}\d/g, "[REDACTED_PHONE]");
 }
 
+function sanitizeClaimDisplay(claim: ResumeClaim): ResumeClaim {
+  return {
+    ...claim,
+    excerpt: redactPii(claim.excerpt),
+    skills: claim.skills.map(redactPii),
+  };
+}
+
 function generateGroundedQuestions(
   claims: ResumeClaim[],
   targetRole: string,
-  blindRedaction: boolean,
   degradedMode: boolean,
 ): GroundedInterviewQuestion[] {
   return claims.map((claim, idx) => {
-    const cleanExcerpt = blindRedaction ? redactPii(claim.excerpt) : claim.excerpt;
+    const cleanExcerpt = claim.excerpt;
     const skillFocus = claim.skills.slice(0, 3).join(", ");
     const prompt = degradedMode
       ? `[Deterministic Fallback] Walk through your ${claim.section} work (${skillFocus}): "${cleanExcerpt.slice(0, 120)}". What trade-offs did you make?`
@@ -151,15 +158,11 @@ export function evaluateQuestionBankPolicy(
   }
 
   const sanitizedClaims = input.blindRedaction
-    ? input.claims.map((c) => ({ ...c, excerpt: redactPii(c.excerpt) }))
+    ? input.claims.map(sanitizeClaimDisplay)
     : input.claims;
 
-  const questions = generateGroundedQuestions(
-    sanitizedClaims,
-    input.targetRole,
-    input.blindRedaction,
-    degradedMode,
-  );
+  const targetRole = input.blindRedaction ? redactPii(input.targetRole) : input.targetRole;
+  const questions = generateGroundedQuestions(sanitizedClaims, targetRole, degradedMode);
 
   const payloadDigest = computeSha256Hex({
     resumeDigestSha256: input.resumeDigestSha256,
@@ -172,7 +175,7 @@ export function evaluateQuestionBankPolicy(
 
   return {
     resumeDigestSha256: input.resumeDigestSha256.toLowerCase(),
-    targetRole: input.targetRole,
+    targetRole,
     blindRedaction: input.blindRedaction,
     claims: sanitizedClaims,
     policyRules: input.policyRules,
@@ -199,21 +202,21 @@ export function updateQuestionBankPolicy(
 
   const rawClaims = input.claims ?? existing.claims;
   const sanitizedClaims = existing.blindRedaction
-    ? rawClaims.map((c) => ({ ...c, excerpt: redactPii(c.excerpt) }))
+    ? rawClaims.map(sanitizeClaimDisplay)
     : rawClaims;
 
-  const questions = generateGroundedQuestions(
-    sanitizedClaims,
-    existing.targetRole,
-    existing.blindRedaction,
-    degradedMode,
-  );
+  const targetRole = existing.blindRedaction ? redactPii(existing.targetRole) : existing.targetRole;
+  const suppliedNote = input.reviewerApprovalNote ?? existing.reviewerApprovalNote;
+  const reviewerApprovalNote = existing.blindRedaction && suppliedNote !== undefined
+    ? redactPii(suppliedNote)
+    : suppliedNote;
+  const questions = generateGroundedQuestions(sanitizedClaims, targetRole, degradedMode);
 
   const payloadDigest = computeSha256Hex({
     resumeDigestSha256: existing.resumeDigestSha256,
     evaluatedRuleOrder,
     questions,
-    reviewerApprovalNote: input.reviewerApprovalNote ?? existing.reviewerApprovalNote ?? "",
+    reviewerApprovalNote: reviewerApprovalNote ?? "",
   });
 
   const auditChain = appendAuditLink(
@@ -222,17 +225,20 @@ export function updateQuestionBankPolicy(
     payloadDigest,
   );
 
-  return {
+  const next: QuestionBankPayload = {
     ...existing,
+    targetRole,
     claims: sanitizedClaims,
     policyRules,
     evaluatedRuleOrder,
     questions,
     auditChain,
-    ...(input.reviewerApprovalNote !== undefined
-      ? { reviewerApprovalNote: input.reviewerApprovalNote }
+    ...(reviewerApprovalNote !== undefined
+      ? { reviewerApprovalNote }
       : {}),
     degradedMode,
     ...(fallbackReason ? { fallbackReason } : {}),
   };
+  if (!fallbackReason) delete next.fallbackReason;
+  return next;
 }
