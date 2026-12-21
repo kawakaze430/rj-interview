@@ -6,7 +6,6 @@ import {
   type AuthGuardResult,
 } from "@/lib/server-auth-guard";
 import {
-  buildSseProgressResponse,
   DomainError,
   type CoreStateRepository,
   type TenantCircuitBreaker,
@@ -20,6 +19,8 @@ import {
   type RubricEvaluationPayload,
 } from "../../../../../../core/live/live_rubric_star_scoring_schema";
 import { LiveRubricStarScoringService } from "../../../../../../core/live/live_rubric_star_scoring_service";
+
+import { streamRubricScoring } from "../../../../../../core/live/live_rubric_star_scoring_stream";
 
 export interface LiveRubricRouteDeps {
   repository?: CoreStateRepository<RubricEvaluationPayload>;
@@ -224,45 +225,18 @@ export function createLiveRubricRouteHandlers(
       request.headers.get("x-idempotency-key") ??
       undefined;
 
-    try {
-      const result = await service.execute(
-        auth.principal,
-        parsed.data,
-        headerIdempotencyKey ?? parsed.data.idempotencyKey,
+    const idempotencyKey = headerIdempotencyKey ?? parsed.data.idempotencyKey;
+    const input = parsed.data;
+    const principal = auth.principal;
+
+    if (wantsSseStream(request)) {
+      return streamRubricScoring(input.sessionId, (onScored) =>
+        service.execute(principal, input, idempotencyKey, onScored),
       );
+    }
 
-      if (wantsSseStream(request)) {
-        return buildSseProgressResponse([
-          {
-            event: "progress",
-            data: {
-              stage: "validated",
-              progress: 25,
-              sessionId: parsed.data.sessionId,
-            },
-          },
-          {
-            event: "progress",
-            data: {
-              stage: result.degradedMode ? "fallback_scored" : "scored",
-              progress: 75,
-              overallScore: result.row.payload_json.overallScore,
-              degradedMode: result.degradedMode,
-              replayed: result.replayed,
-            },
-          },
-          {
-            event: "completed",
-            data: {
-              evaluation: result.row,
-              replayed: result.replayed,
-              degradedMode: result.degradedMode,
-              cloudEvent: result.cloudEvent,
-            },
-          },
-        ]);
-      }
-
+    try {
+      const result = await service.execute(principal, input, idempotencyKey);
       return noStoreJson(
         {
           data: result.row,

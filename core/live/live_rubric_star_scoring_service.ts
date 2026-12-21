@@ -30,6 +30,12 @@ export const LIVE_RUBRIC_EVENT_TYPE =
 export const DEFAULT_LIVE_RUBRIC_EVENT_SOURCE =
   "/rj-interview/v2/live-rubric-star-scoring" as const;
 
+export interface RubricScoringProgress {
+  overallScore: number;
+  degradedMode: boolean;
+  replayed: boolean;
+}
+
 export interface LiveRubricStarScoringServiceDeps {
   repository: CoreStateRepository<RubricEvaluationPayload>;
   circuitBreaker?: TenantCircuitBreaker;
@@ -80,6 +86,7 @@ export class LiveRubricStarScoringService {
     principal: AuthenticatedPrincipal,
     input: CreateRubricEvaluationInput,
     idempotencyKey?: string,
+    onScored?: (progress: RubricScoringProgress) => void,
   ): Promise<RubricEvaluationResult> {
     const rateCheck = this.rateLimiter.consume(principal.tenantId, 1);
     if (!rateCheck.allowed) {
@@ -106,6 +113,11 @@ export class LiveRubricStarScoringService {
     if (existing) {
       const degradedMode =
         existing.status === "DEGRADED" || existing.payload_json.degradedMode;
+      onScored?.({
+        overallScore: existing.payload_json.overallScore,
+        degradedMode,
+        replayed: true,
+      });
       return {
         row: existing,
         replayed: true,
@@ -134,6 +146,11 @@ export class LiveRubricStarScoringService {
     const status: CoreExecutionStatus = payload.degradedMode
       ? "DEGRADED"
       : "COMPLETED";
+    onScored?.({
+      overallScore: payload.overallScore,
+      degradedMode: payload.degradedMode,
+      replayed: false,
+    });
     const resourceId = crypto.randomUUID();
     const auditChecksum = computeSha256Hex({
       id: resourceId,
