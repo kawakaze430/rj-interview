@@ -3,6 +3,7 @@ import {
   DomainError,
   validateAndSortDag,
   type CoreStateRepository,
+  type CoreStateRow,
 } from "../shared/production_kernel";
 import { createSupabaseStateRepository } from "../shared/supabase_state_repository";
 import type {
@@ -12,10 +13,41 @@ import type {
   UpdateMockCoachInput,
 } from "./ai_mock_interview_coach_schema";
 
-export function createMockCoachSupabaseRepository(): CoreStateRepository<MockCoachPayload> {
-  return createSupabaseStateRepository<MockCoachPayload>(
-    "rj_interview_core_f01_state_f01",
-  );
+const COACH_TABLE = "rj_interview_core_f01_state_f01" as const;
+type CoachCreateState = Parameters<CoreStateRepository<MockCoachPayload>["insert"]>[0];
+
+export interface MockCoachRepository extends CoreStateRepository<MockCoachPayload> {
+  commitSession?(state: CoachCreateState, usage: {
+    eventType: string; requestFingerprint: string;
+  }): Promise<{ row: CoreStateRow<MockCoachPayload>; replayed: boolean }>;
+}
+
+export function createMockCoachSupabaseRepository(): MockCoachRepository {
+  const repository = createSupabaseStateRepository<MockCoachPayload>(COACH_TABLE);
+  return Object.assign(repository, {
+    async commitSession(state: CoachCreateState, usage: { eventType: string; requestFingerprint: string }) {
+      const { supabaseAdmin } = await import("@/lib/supabase/admin");
+      const { data, error } = await supabaseAdmin.rpc("rj_interview_core_insert_with_usage", {
+        p_table_name: COACH_TABLE,
+        p_state: state,
+        p_units: 1,
+        p_event_type: usage.eventType,
+        p_request_fingerprint: usage.requestFingerprint,
+      });
+      if (error?.code === "P0409") {
+        throw new DomainError("IDEMPOTENCY_CONFLICT", "This key belongs to a different or unverifiable request.", 409);
+      }
+      if (error?.code === "PGRST202" || error?.code === "42883") {
+        throw new DomainError("COACH_STORAGE_UNAVAILABLE", "Atomic coach session storage is unavailable.", 503);
+      }
+      if (error || typeof data?.replayed !== "boolean" || !data.row?.id ||
+          data.row.tenant_id !== state.tenant_id || data.row.actor_id !== state.actor_id ||
+          data.row.idempotency_key !== state.idempotency_key) {
+        throw new DomainError("DB_WRITE_FAILED", "Could not save the coach session and usage together.", 500);
+      }
+      return { row: data.row as CoreStateRow<MockCoachPayload>, replayed: data.replayed };
+    },
+  });
 }
 
 function scoreTurnGuidance(turn: string | undefined, difficulty: string): number {

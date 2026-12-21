@@ -13,6 +13,7 @@ import {
 import {
   advanceMockCoachPlan,
   compileMockCoachPlan,
+  type MockCoachRepository,
 } from "./ai_mock_interview_coach_adapter";
 import type {
   CreateMockCoachInput,
@@ -42,7 +43,7 @@ export class AiMockInterviewCoachService {
 
   constructor(
     private readonly deps: {
-      repository: CoreStateRepository<MockCoachPayload>;
+      repository: MockCoachRepository;
       circuitBreaker?: TenantCircuitBreaker;
       rateLimiter?: TenantTokenBucketLimiter;
     },
@@ -116,7 +117,7 @@ export class AiMockInterviewCoachService {
       payload,
     });
 
-    const record = await this.deps.repository.insert({
+    const state: Parameters<CoreStateRepository<MockCoachPayload>["insert"]>[0] = {
       id,
       tenant_id: principal.tenantId,
       actor_id: principal.actorId,
@@ -124,18 +125,29 @@ export class AiMockInterviewCoachService {
       status: degraded ? "DEGRADED" : "COMPLETED",
       payload_json: payload,
       audit_checksum: auditChecksum,
-    });
-
-    await this.deps.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: "R04-F01",
-      resource_id: record.id,
-      units_consumed: 1,
-      event_type: F01_EVENT_TYPE,
-      audit_checksum: auditChecksum,
-    });
-
+    };
+    const repository = this.deps.repository;
+    let persisted: { row: CoreStateRow<MockCoachPayload>; replayed: boolean };
+    if (repository.commitSession) {
+      persisted = await repository.commitSession(state, {
+        eventType: F01_EVENT_TYPE,
+        requestFingerprint: computeSha256Hex({ actorId: principal.actorId, createRequestFingerprint }),
+      });
+    } else {
+      // Compatibility for caller-supplied repositories; default Supabase never splits these writes.
+      const row = await repository.insert(state);
+      await repository.recordUsage({
+        tenant_id: principal.tenantId,
+        actor_id: principal.actorId,
+        feature_id: "R04-F01",
+        resource_id: row.id,
+        units_consumed: 1,
+        event_type: F01_EVENT_TYPE,
+        audit_checksum: row.audit_checksum,
+      });
+      persisted = { row, replayed: false };
+    }
+    const { row: record, replayed } = persisted;
     return {
       record,
       event: buildCloudEvent({
@@ -143,10 +155,10 @@ export class AiMockInterviewCoachService {
         type: F01_EVENT_TYPE,
         subject: record.id,
         tenantId: principal.tenantId,
-        auditChecksum,
+        auditChecksum: record.audit_checksum,
         data: record.payload_json,
       }),
-      replayed: false,
+      replayed,
     };
   }
 

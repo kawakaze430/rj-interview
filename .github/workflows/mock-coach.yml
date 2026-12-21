@@ -1,0 +1,30 @@
+name: Mock coach verification
+
+on:
+  push:
+    branches: [feat/r04-f01-ai-mock-interview-coach]
+  pull_request:
+    branches: [prod/foundation-80pr]
+    paths:
+      - 'core/ai/ai_mock_interview_coach*'
+      - 'src/app/api/v2/rj_interview/ai-mock-interview-coach/**'
+      - 'src/components/interview-studio/mock-coach*'
+      - 'tests/r04-f01-*'
+      - '.github/workflows/mock-coach.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: node --import tsx --test tests/r04-f01-*.test.ts
+      - run: npx tsc --noEmit
