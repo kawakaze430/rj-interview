@@ -116,3 +116,76 @@ test("disconnect stops frames without aborting persistence", async () => {
   const result = await pending;
   assert.equal((await repo.findById(principal.tenantId, result.row.id))?.id, result.row.id);
 });
+
+test("rejects conflicting idempotency-key reuse without another usage write", async () => {
+  const repo = createMockCoreStateRepository<RubricEvaluationPayload>();
+  const recordUsage = repo.recordUsage.bind(repo);
+  let writes = 0;
+  repo.recordUsage = async (entry) => {
+    writes += 1;
+    return recordUsage(entry);
+  };
+  const service = new LiveRubricStarScoringService({ repository: repo });
+  await service.execute(principal, input, "same-key");
+  for (const changed of [
+    { ...input, candidateResponse: "Different answer" },
+    { ...input, reviewerNotes: "Different notes" },
+    { ...input, simulateDegraded: true },
+  ]) {
+    await assert.rejects(service.execute(principal, changed, "same-key"), {
+      code: "IDEMPOTENCY_CONFLICT", status: 409,
+    });
+  }
+  const frames = await streamRubricScoring(input.sessionId, (onScored) =>
+    service.execute(principal, { ...input, reviewerNotes: "Different notes" }, "same-key", onScored)).text();
+  assert.match(frames, /event: error\ndata: {"code":"IDEMPOTENCY_CONFLICT"/);
+  assert.doesNotMatch(frames, /event: completed|Different notes/);
+  assert.equal(writes, 1);
+});
+
+test("checks replay against the original request after an edit", async () => {
+  const repo = createMockCoreStateRepository<RubricEvaluationPayload>();
+  const service = new LiveRubricStarScoringService({ repository: repo });
+  const original = { ...input, reviewerNotes: "Original notes" };
+  const created = await service.execute(principal, original, "editable");
+  const updated = await service.update(principal, {
+    id: created.row.id, expectedVersion: 1, reviewerNotes: "Edited notes",
+  });
+  const replay = await service.execute(principal, original, "editable");
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.row.id, created.row.id);
+  assert.equal(replay.row.version, updated.version);
+  await assert.rejects(
+    service.execute(principal, { ...input, reviewerNotes: "Edited notes" }, "editable"),
+    { code: "IDEMPOTENCY_CONFLICT" },
+  );
+});
+
+test("implicit keys distinguish reviewer notes and simulation mode", async () => {
+  const service = new LiveRubricStarScoringService({
+    repository: createMockCoreStateRepository<RubricEvaluationPayload>(),
+  });
+  const ordinary = await service.execute(principal, input);
+  const annotated = await service.execute(principal, { ...input, reviewerNotes: "Note" });
+  const fallback = await service.execute(principal, { ...input, simulateDegraded: true });
+  assert.equal(new Set([ordinary.row.id, annotated.row.id, fallback.row.id]).size, 3);
+  assert.equal((await service.execute(principal, { ...input, reviewerNotes: "Note" })).replayed, true);
+});
+
+test("replays a compatible untouched legacy row but rejects unknown original input", async () => {
+  const repo = createMockCoreStateRepository<RubricEvaluationPayload>();
+  const service = new LiveRubricStarScoringService({ repository: repo });
+  const created = await service.execute(principal, input, "legacy");
+  const find = repo.findByIdempotencyKey.bind(repo);
+  let version = 1;
+  repo.findByIdempotencyKey = async (...args) => {
+    const row = await find(...args);
+    if (!row) return null;
+    const payload = { ...row.payload_json };
+    delete payload.createRequestFingerprint;
+    return { ...row, version, payload_json: payload };
+  };
+  assert.equal((await service.execute(principal, input, "legacy")).row.id, created.row.id);
+  version = 2;
+  await assert.rejects(service.execute(principal, input, "legacy"), { code: "IDEMPOTENCY_CONFLICT" });
+});

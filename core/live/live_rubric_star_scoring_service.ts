@@ -30,6 +30,9 @@ export const LIVE_RUBRIC_EVENT_TYPE =
 export const DEFAULT_LIVE_RUBRIC_EVENT_SOURCE =
   "/rj-interview/v2/live-rubric-star-scoring" as const;
 
+const IDEMPOTENCY_CONFLICT_MESSAGE =
+  "This idempotency key belongs to a different or unverifiable create request.";
+
 export interface RubricScoringProgress {
   overallScore: number;
   degradedMode: boolean;
@@ -101,16 +104,40 @@ export class LiveRubricStarScoringService {
       );
     }
 
+    const inputFingerprint = computeRubricInputFingerprint(input);
+    const reviewerNotes = input.reviewerNotes ?? null;
+    const simulateDegraded = input.simulateDegraded === true;
+    const createRequestFingerprint = computeSha256Hex({
+      inputFingerprint,
+      roleLevel: input.roleLevel,
+      reviewerNotes,
+      simulateDegraded,
+    });
     const resolvedIdempotencyKey =
       idempotencyKey?.trim() ||
       input.idempotencyKey?.trim() ||
-      computeRubricInputFingerprint(input);
+      (reviewerNotes === null && !simulateDegraded
+        ? inputFingerprint
+        : createRequestFingerprint);
 
     const existing = await this.repository.findByIdempotencyKey(
       principal.tenantId,
       resolvedIdempotencyKey,
     );
     if (existing) {
+      const original = existing.payload_json.createRequestFingerprint;
+      // Legacy records lack a create snapshot. Only replay when the original
+      // ordinary request is still known; an edited row cannot reconstruct it.
+      const matches = original
+        ? original === createRequestFingerprint
+        : existing.version === 1 &&
+          !simulateDegraded &&
+          !existing.payload_json.degradedMode &&
+          existing.payload_json.inputFingerprint === inputFingerprint &&
+          existing.payload_json.reviewerNotes === reviewerNotes;
+      if (!matches) {
+        throw new DomainError("IDEMPOTENCY_CONFLICT", IDEMPOTENCY_CONFLICT_MESSAGE, 409);
+      }
       const degradedMode =
         existing.status === "DEGRADED" || existing.payload_json.degradedMode;
       onScored?.({
@@ -143,6 +170,7 @@ export class LiveRubricStarScoringService {
       }
     }
 
+    payload = { ...payload, createRequestFingerprint };
     const status: CoreExecutionStatus = payload.degradedMode
       ? "DEGRADED"
       : "COMPLETED";
@@ -260,9 +288,13 @@ export class LiveRubricStarScoringService {
       simulateDegraded: this.circuitBreaker.isOpen(principal.tenantId),
     };
 
-    const recomputedPayload = mergedInput.simulateDegraded
+    const scored = mergedInput.simulateDegraded
       ? evaluateRubricFallback(mergedInput)
       : evaluateRubricDeterministic(mergedInput);
+    const original = existing.payload_json.createRequestFingerprint;
+    const recomputedPayload = original
+      ? { ...scored, createRequestFingerprint: original }
+      : scored;
 
     const status: CoreExecutionStatus = recomputedPayload.degradedMode
       ? "DEGRADED"

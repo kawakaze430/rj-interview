@@ -41,13 +41,17 @@ export function streamRubricScoring(
           const retryAfterSeconds = rateLimited && typeof error.details?.retryAfterSeconds === "number"
             ? error.details.retryAfterSeconds
             : undefined;
-          send("error", {
-            code: rateLimited ? "RATE_LIMIT_EXCEEDED" : "SCORING_FAILED",
-            message: rateLimited
-              ? "Per-tenant rate limit exceeded for live rubric scoring."
-              : "Rubric scoring could not finish.",
-            ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
-          });
+          if (error instanceof DomainError && error.code === "IDEMPOTENCY_CONFLICT") {
+            send("error", { code: error.code, message: error.message });
+          } else {
+            send("error", {
+              code: rateLimited ? "RATE_LIMIT_EXCEEDED" : "SCORING_FAILED",
+              message: rateLimited
+                ? "Per-tenant rate limit exceeded for live rubric scoring."
+                : "Rubric scoring could not finish.",
+              ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+            });
+          }
         } finally {
           if (!canceled) controller.close();
         }

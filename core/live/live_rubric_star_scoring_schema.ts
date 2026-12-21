@@ -89,6 +89,7 @@ export interface RubricEvaluationPayload {
   overallScore: number;
   recommendationBand: RecommendationBand;
   inputFingerprint: string;
+  createRequestFingerprint?: string;
   degradedMode: boolean;
   scoringEngine: "deterministic-primary-v1" | "deterministic-fallback-v1";
   backpressure: BackpressureChunkMetadata;
