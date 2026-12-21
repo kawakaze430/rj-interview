@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { AiMockInterviewCoachService } from "../core/ai/ai_mock_interview_coach_service";
+import type { AuthenticatedPrincipal } from "../src/lib/server-auth-guard";
+import type { CoreStateRepository, CoreStateRow } from "../core/shared/production_kernel";
+import type { MockCoachPayload } from "../core/ai/ai_mock_interview_coach_schema";
 import {
   advanceMockCoachPlan,
   compileMockCoachPlan,
@@ -75,4 +79,47 @@ test("an explicit stage in the plan is respected in fallback mode", () => {
   assert.equal(next.currentStageId, "intro");
   assert.equal(next.fallbackReason, "Provider unavailable");
   assert.match(next.checkpoints.at(-1)?.coachPrompt ?? "", /Deterministic Fallback/);
+});
+
+test("mock coach binds create retries to the actor and original payload after edits", async () => {
+  let row: CoreStateRow<MockCoachPayload> | null = null;
+  let usage = 0;
+  const repository: CoreStateRepository<MockCoachPayload> = {
+    async findByIdempotencyKey(tenant, key) {
+      return row?.tenant_id === tenant && row.idempotency_key === key ? row : null;
+    },
+    async findById(tenant, id) {
+      return row?.tenant_id === tenant && row.id === id ? row : null;
+    },
+    async listByTenant() { return []; },
+    async insert(record) {
+      row = { ...record, version: 1, created_at: "", updated_at: "" };
+      return row;
+    },
+    async updateWithOptimisticLock(update) {
+      if (!row || row.version !== update.expectedVersion) return null;
+      row = { ...row, version: row.version + 1, payload_json: update.payload_json,
+        status: update.status, audit_checksum: update.audit_checksum };
+      return row;
+    },
+    async deleteById() { return false; },
+    async recordUsage() { usage += 1; },
+    async getTotalConsumedUnits() { return usage; },
+  };
+  const service = new AiMockInterviewCoachService({ repository });
+  const principal = { actorId: "actor-1", tenantId: "workspace-1" } as AuthenticatedPrincipal;
+  const original = { candidateName: "Example", targetRole: "Engineer",
+    difficulty: "mid" as const, stages, simulateDegraded: false };
+  const created = await service.createSession(principal, original, "same-key");
+  await service.advanceCheckpoint(principal, { ...input, id: created.record.id,
+    stages: [stage("replacement")] });
+  const retry = await service.createSession(principal, original, "same-key");
+  assert.equal(retry.replayed, true);
+  assert.equal(retry.record.id, created.record.id);
+  assert.equal(retry.record.version, 2);
+  await assert.rejects(service.createSession(principal, { ...original, targetRole: "Analyst" }, "same-key"),
+    { code: "IDEMPOTENCY_CONFLICT", status: 409 });
+  await assert.rejects(service.createSession({ ...principal, actorId: "actor-2" }, original, "same-key"),
+    { code: "IDEMPOTENCY_CONFLICT", status: 409 });
+  assert.equal(usage, 1);
 });

@@ -51,6 +51,8 @@ export interface CoachCheckpoint {
 }
 
 export interface MockCoachPayload {
+  /** Immutable identity of the original create request; older sessions have no fingerprint. */
+  createRequestFingerprint?: string;
   candidateName: string;
   targetRole: string;
   difficulty: "junior" | "mid" | "senior" | "staff";

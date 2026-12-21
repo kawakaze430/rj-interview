@@ -66,11 +66,23 @@ export class AiMockInterviewCoachService {
       );
     }
 
+    const createRequestFingerprint = computeSha256Hex(input);
     const existing = await this.deps.repository.findByIdempotencyKey(
       principal.tenantId,
       idempotencyKey,
     );
     if (existing) {
+      if (
+        existing.actor_id !== principal.actorId ||
+        (existing.payload_json.createRequestFingerprint !== undefined &&
+          existing.payload_json.createRequestFingerprint !== createRequestFingerprint)
+      ) {
+        throw new DomainError(
+          "IDEMPOTENCY_CONFLICT",
+          "The idempotency key is already in use for a different request.",
+          409,
+        );
+      }
       return {
         record: existing,
         event: buildCloudEvent({
@@ -92,7 +104,10 @@ export class AiMockInterviewCoachService {
       ? "SES-2 deterministic state-machine fallback active"
       : undefined;
 
-    const payload = compileMockCoachPlan(input, degraded, fallbackReason);
+    const payload: MockCoachPayload = {
+      ...compileMockCoachPlan(input, degraded, fallbackReason),
+      createRequestFingerprint,
+    };
     const id = crypto.randomUUID();
     const auditChecksum = computeSha256Hex({
       id,
