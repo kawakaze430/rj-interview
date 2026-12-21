@@ -58,11 +58,11 @@ const HINDI_PROFILE: LocalePacingProfile = {
   maxWpm: 160,
   fillerPatterns: [
     /\b(?:um+|uh+|matlab|accha|achha|toh|yaar|basically|actually)\b/gi,
-    /(?:मतलब|अच्छा|तो)/g,
+    new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}_])(?:मतलब|अच्छा|तो)(?![\p{L}\p{M}\p{N}_])`, "gu"),
   ],
   hedgingPatterns: [
     /\b(?:shayad|mujhe lagta hai|pakka nahi|probably|maybe|i think)\b/gi,
-    /(?:शायद|मुझे लगता है|पक्का नहीं)/g,
+    new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}_])(?:शायद|मुझे लगता है|पक्का नहीं)(?![\p{L}\p{M}\p{N}_])`, "gu"),
   ],
 };
 
@@ -115,12 +115,23 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function countWords(transcript: string): number {
-  const tokens = transcript
-    .trim()
-    .split(/\s+/)
-    .filter((token) => token.length > 0);
-  return tokens.length;
+function createWordCounter(locale: string): (text: string) => number {
+  // Some supported transcripts omit spaces between words. Count linguistic
+  // segments, not whitespace, and leave original transcript offsets unchanged.
+  let segmenter: Intl.Segmenter;
+  try {
+    segmenter = new Intl.Segmenter(locale, { granularity: "word" });
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    segmenter = new Intl.Segmenter("und", { granularity: "word" });
+  }
+  return (text) => {
+    let count = 0;
+    for (const segment of segmenter.segment(text)) {
+      if (segment.isWordLike) count += 1;
+    }
+    return count;
+  };
 }
 
 function computePauseRatio(
@@ -205,10 +216,11 @@ function collectPatternSpans(
 
 function collectRunOnClauseSpans(
   transcript: string,
+  countWords: (text: string) => number,
   minWordsForRunOn = 30,
 ): SourceSpanGrounding[] {
   const spans: SourceSpanGrounding[] = [];
-  const boundaryRegex = /[^.!?\n]+/g;
+  const boundaryRegex = /[^.!?。！？।॥\n]+/gu;
   let match: RegExpExecArray | null = boundaryRegex.exec(transcript);
 
   while (match !== null) {
@@ -346,6 +358,7 @@ export function analyzeMultilingualPacing(
   const startedAt = Date.now();
   const profile = resolveLocaleProfile(input.locale);
   const pauseEvents = input.pauseEvents ?? [];
+  const countWords = createWordCounter(input.locale);
   const wordCount = countWords(input.transcript);
   const wordsPerMinute = roundTo(wordCount / (input.durationSeconds / 60), 1);
   const pacingBand = classifyPacingBand(
@@ -365,7 +378,7 @@ export function analyzeMultilingualPacing(
     profile.hedgingPatterns,
     "hedging_phrase",
   );
-  const runOnSpans = collectRunOnClauseSpans(input.transcript, 30);
+  const runOnSpans = collectRunOnClauseSpans(input.transcript, countWords);
 
   const sourceSpans = [...fillerSpans, ...hedgingSpans, ...runOnSpans].sort(
     (a, b) => a.startOffset - b.startOffset || a.endOffset - b.endOffset,
@@ -474,9 +487,9 @@ export function analyzeMultilingualPacingFallback(
   input: CreateAccentPacingInput,
 ): AccentPacingPayload {
   const startedAt = Date.now();
-  const minWpm = 115;
-  const maxWpm = 165;
+  const { minWpm, maxWpm } = resolveLocaleProfile(input.locale);
   const pauseEvents = input.pauseEvents ?? [];
+  const countWords = createWordCounter(input.locale);
   const wordCount = countWords(input.transcript);
   const wordsPerMinute = roundTo(wordCount / (input.durationSeconds / 60), 1);
   const pacingBand = classifyPacingBand(wordsPerMinute, minWpm, maxWpm);
