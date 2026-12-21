@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LIVE_RUBRIC_SCHEMA_VERSION } from "./live_rubric_star_scoring_contract";
 import type {
   CloudEventEnvelope,
   CoreStateRow,
@@ -12,6 +13,7 @@ export const RubricCriterionSchema = z.object({
 });
 
 export const CreateRubricEvaluationSchema = z.object({
+  schemaVersion: z.literal(LIVE_RUBRIC_SCHEMA_VERSION).optional(),
   sessionId: z.string().trim().min(1).max(128),
   candidateResponse: z.string().trim().min(1).max(32000),
   roleLevel: z.string().trim().min(1).max(64),
@@ -22,6 +24,7 @@ export const CreateRubricEvaluationSchema = z.object({
 });
 
 export const UpdateRubricEvaluationSchema = z.object({
+  schemaVersion: z.literal(LIVE_RUBRIC_SCHEMA_VERSION).optional(),
   id: z.string().uuid(),
   expectedVersion: z.number().int().positive(),
   candidateResponse: z.string().trim().min(1).max(32000).optional(),
@@ -30,6 +33,7 @@ export const UpdateRubricEvaluationSchema = z.object({
 });
 
 export const DeleteRubricEvaluationSchema = z.object({
+  schemaVersion: z.literal(LIVE_RUBRIC_SCHEMA_VERSION).optional(),
   id: z.string().uuid(),
 });
 

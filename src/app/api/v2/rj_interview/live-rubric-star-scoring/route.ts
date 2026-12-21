@@ -20,6 +20,7 @@ import {
 } from "../../../../../../core/live/live_rubric_star_scoring_schema";
 import { LiveRubricStarScoringService } from "../../../../../../core/live/live_rubric_star_scoring_service";
 
+import { validateRubricSchemaVersion } from "../../../../../../core/live/live_rubric_star_scoring_contract";
 import { streamRubricScoring } from "../../../../../../core/live/live_rubric_star_scoring_stream";
 
 export interface LiveRubricRouteDeps {
@@ -44,9 +45,9 @@ export interface LiveRubricRouteHandlers {
 async function parseJsonBody(
   request: Request,
 ): Promise<{ ok: true; body: unknown } | { ok: false; response: Response }> {
+  let body: unknown;
   try {
-    const body: unknown = await request.json();
-    return { ok: true, body };
+    body = await request.json();
   } catch {
     return {
       ok: false,
@@ -60,6 +61,13 @@ async function parseJsonBody(
         { status: 400 },
       ),
     };
+  }
+
+  try {
+    validateRubricSchemaVersion(body);
+    return { ok: true, body };
+  } catch (error) {
+    return { ok: false, response: handleRouteError(error) };
   }
 }
 

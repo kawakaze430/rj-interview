@@ -167,3 +167,39 @@ test("R04-F02 Live Rubric & STAR Scoring: CRUD, determinism, optimistic lock 409
   }
   assert.ok(measureP95Ms(samples) < 650);
 });
+
+test("validates explicit rubric schema versions before writing or starting SSE", async () => {
+  const repo = createMockCoreStateRepository<RubricEvaluationPayload>();
+  const mockLookup = createMockAuthLookup(AUTH);
+  const handlers = createLiveRubricRouteHandlers({
+    repository: repo,
+    authenticate: (req, opts) =>
+      authenticateServerRequest(req, { ...opts, lookup: mockLookup }),
+  });
+  const path = "/api/v2/rj_interview/live-rubric-star-scoring";
+
+  for (const method of ["POST", "PATCH", "DELETE"] as const) {
+    const response = await handlers[method](makeAuthRequest(path, {
+      method,
+      apiKey: "dlv_f02_owner_a",
+      headers: { accept: "text/event-stream" },
+      body: { ...SAMPLE_BODY, schemaVersion: 2 },
+    }));
+    assert.equal(response.status, 400);
+    assert.match(response.headers.get("content-type") ?? "", /application\/json/);
+    assert.deepEqual(await response.json(), {
+      error: {
+        code: "UNSUPPORTED_SCHEMA_VERSION",
+        message: "Rubric requests must use schemaVersion 1.",
+        details: { supportedVersions: [1] },
+      },
+    });
+  }
+  assert.deepEqual(await repo.listByTenant("tenant-a"), []);
+  const valid = await handlers.POST(makeAuthRequest(path, {
+    method: "POST",
+    apiKey: "dlv_f02_owner_a",
+    body: { ...SAMPLE_BODY, schemaVersion: 1 },
+  }));
+  assert.equal(valid.status, 201);
+});
