@@ -143,6 +143,23 @@ export class SupabaseCoreStateRepository<TPayload = Record<string, unknown>>
     options?: { status?: CoreExecutionStatus; search?: string },
   ): Promise<CoreStateRow<TPayload>[]> {
     const client = await this.getClient();
+    const cappedLimit = Math.min(Math.max(1, limit), 100);
+    const search = options?.search?.trim();
+    if (search) {
+      const { data, error } = await client.rpc("rj_interview_core_state_search", {
+        p_table_name: this.tableName,
+        p_tenant_id: tenantId,
+        p_status: options?.status ?? null,
+        p_search: search,
+        p_limit: cappedLimit,
+      });
+
+      if (error || !Array.isArray(data)) {
+        throw new DomainError("DB_READ_FAILED", error?.message ?? "Invalid state search result.", 500);
+      }
+      return data as CoreStateRow<TPayload>[];
+    }
+
     let query = client
       .from(this.tableName)
       .select("*")
@@ -154,22 +171,13 @@ export class SupabaseCoreStateRepository<TPayload = Record<string, unknown>>
 
     const { data, error } = await query
       .order("updated_at", { ascending: false })
-      .limit(Math.min(Math.max(1, limit), 100));
+      .order("id", { ascending: false })
+      .limit(cappedLimit);
 
     if (error) {
       throw new DomainError("DB_READ_FAILED", error.message, 500);
     }
-    const rows = (data as CoreStateRow<TPayload>[] | null) ?? [];
-    if (options?.search?.trim()) {
-      const needle = options.search.trim().toLowerCase();
-      return rows.filter(
-        (row) =>
-          row.id.toLowerCase().includes(needle) ||
-          row.status.toLowerCase().includes(needle) ||
-          JSON.stringify(row.payload_json).toLowerCase().includes(needle),
-      );
-    }
-    return rows;
+    return (data as CoreStateRow<TPayload>[] | null) ?? [];
   }
 
   async insert(input: {
