@@ -26,27 +26,32 @@ export function createAsyncPortalSupabaseRepository(): CoreStateRepository<Async
   );
 }
 
-/**
- * Computes deterministic jittered exponential backoff in milliseconds.
- * Jitter is derived from SHA-256 of the attempt and base delay (no Math.random).
- */
+/** Stable per portal/attempt, with jitter preserved even at the backoff ceiling. */
 export function computeJitteredBackoffMs(
   attempt: number,
   baseMs = 500,
+  portalSeed = "",
 ): number {
-  const normalizedAttempt = Math.max(1, Math.floor(attempt));
-  const normalizedBase = Math.max(50, Math.floor(baseMs));
+  const normalizedAttempt = Number.isFinite(attempt)
+    ? Math.min(32, Math.max(1, Math.floor(attempt)))
+    : 1;
+  const normalizedBase = Number.isFinite(baseMs)
+    ? Math.min(MAX_BACKOFF_MS, Math.max(50, Math.floor(baseMs)))
+    : 500;
   const exponentialMs = Math.min(
     normalizedBase * Math.pow(2, normalizedAttempt - 1),
     MAX_BACKOFF_MS,
   );
-  const digestHex = computeSha256Hex(
-    `r04-f07:backoff:${normalizedAttempt}:${normalizedBase}`,
-  );
+  const digestHex = computeSha256Hex({
+    scope: "r04-f07:backoff",
+    attempt: normalizedAttempt,
+    baseMs: normalizedBase,
+    portalSeed,
+  });
   const hashInt = parseInt(digestHex.slice(0, 8), 16);
-  const maxJitterMs = Math.max(1, Math.floor(exponentialMs * 0.25));
-  const jitterMs = hashInt % (maxJitterMs + 1);
-  return exponentialMs + jitterMs;
+  const maxJitterMs = Math.floor(exponentialMs * 0.25);
+  const floorMs = Math.min(exponentialMs, MAX_BACKOFF_MS - maxJitterMs);
+  return floorMs + hashInt % (maxJitterMs + 1);
 }
 
 function buildSignedDeliveryEnvelope(params: {
@@ -105,6 +110,7 @@ function buildInitialRetrySchedule(params: {
   fallbackReason: string | null;
   envelope: AsyncPortalDeliveryEnvelope;
   nowMs: number;
+  portalSeed: string;
 }): WebhookDeliveryAttempt[] {
   if (!params.targetWebhookUrl) {
     return [];
@@ -118,7 +124,7 @@ function buildInitialRetrySchedule(params: {
   let cumulativeDelayMs = 0;
 
   for (let attempt = 1; attempt <= totalScheduled; attempt += 1) {
-    const delayMs = computeJitteredBackoffMs(attempt);
+    const delayMs = computeJitteredBackoffMs(attempt, 500, params.portalSeed);
     cumulativeDelayMs += delayMs;
     const isDegradedInitial = params.degradedMode && attempt === 1;
     attempts.push({
@@ -188,6 +194,7 @@ export function buildAsyncPortalPayload(
     fallbackReason: resolvedFallbackReason,
     envelope: deliveryEnvelope,
     nowMs,
+    portalSeed: portalTokenSha256,
   });
 
   return {
@@ -224,7 +231,7 @@ export function updateAsyncPortalPayload(
 
   let nextStatus: AsyncPortalStatus =
     input.portalStatus ?? existing.portalStatus;
-  if (!input.portalStatus && (input.triggerRetry || degradedMode)) {
+  if (!input.portalStatus && existing.targetWebhookUrl && (input.triggerRetry || degradedMode)) {
     nextStatus = "RETRY_QUEUED";
   }
 
@@ -258,7 +265,13 @@ export function updateAsyncPortalPayload(
   const nextAttempts: WebhookDeliveryAttempt[] = [...existing.deliveryAttempts];
   if (input.triggerRetry) {
     const attemptNumber = nextAttempts.length + 1;
-    const scheduledDelayMs = computeJitteredBackoffMs(attemptNumber);
+    const scheduledDelayMs = existing.targetWebhookUrl
+      ? computeJitteredBackoffMs(attemptNumber, 500, existing.portalTokenSha256)
+      : 0;
+    const priorScheduleMs = nextAttempts.reduce((latest, attempt) => {
+      const time = Date.parse(attempt.scheduledAt);
+      return Number.isFinite(time) ? Math.max(latest, time) : latest;
+    }, nowMs);
     const signaturePrefix = deliveryEnvelope.hmacSignature
       ? deliveryEnvelope.hmacSignature.slice(0, 12)
       : undefined;
@@ -266,7 +279,7 @@ export function updateAsyncPortalPayload(
     nextAttempts.push({
       attemptNumber,
       scheduledDelayMs,
-      scheduledAt: new Date(nowMs + scheduledDelayMs).toISOString(),
+      scheduledAt: new Date(priorScheduleMs + scheduledDelayMs).toISOString(),
       status: !existing.targetWebhookUrl
         ? "SKIPPED"
         : degradedMode
