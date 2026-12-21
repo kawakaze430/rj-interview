@@ -10,6 +10,7 @@ on:
       - 'src/app/api/v2/rj_interview/ai-mock-interview-coach/**'
       - 'src/components/interview-studio/mock-coach*'
       - 'tests/r04-f01-*'
+      - 'tests/database/mock-coach-postgrest.integration.ts'
       - '.github/workflows/mock-coach.yml'
 
 permissions:
@@ -28,3 +29,60 @@ jobs:
       - run: npm ci
       - run: node --import tsx --test tests/r04-f01-*.test.ts
       - run: npx tsc --noEmit
+
+  postgrest:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      COACH_FIXTURE_JWT_SECRET: mock-coach-ci-fixture-only-7332b41b1bf81f08
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - name: Bootstrap disposable database
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres createdb coach_fixture
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 coach_fixture <<'SQL'
+          CREATE ROLE anon NOLOGIN;
+          CREATE ROLE authenticated NOLOGIN;
+          CREATE ROLE service_role NOLOGIN BYPASSRLS;
+          CREATE ROLE coach_fixture_gateway LOGIN NOINHERIT PASSWORD 'fixture-only-pass';
+          GRANT anon, authenticated, service_role TO coach_fixture_gateway;
+          CREATE TABLE public.organizations (id uuid PRIMARY KEY);
+          CREATE TABLE public.organization_members ("workspaceId" uuid, "userId" uuid);
+          CREATE SCHEMA auth;
+          CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE SQL STABLE AS $$
+            SELECT (NULLIF(current_setting('request.jwt.claims', true), '')::jsonb->>'sub')::uuid;
+          $$;
+          INSERT INTO public.organizations VALUES
+            ('00000000-0000-0000-0000-000000000101'),
+            ('00000000-0000-0000-0000-000000000102');
+          SQL
+          for migration in 202612180001_batch1_r04_f01_f05 202612210001_core_usage_totals 202612210003_core_atomic_usage; do
+            sudo -u postgres psql -X -v ON_ERROR_STOP=1 coach_fixture -f "supabase/migrations/$migration.sql"
+          done
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 coach_fixture <<'SQL'
+          GRANT SELECT, INSERT, UPDATE ON public.rj_interview_core_f01_state_f01 TO service_role;
+          GRANT SELECT, INSERT ON public.rj_interview_core_usage_ledger TO service_role;
+          SQL
+      - name: Start loopback PostgREST fixture
+        run: |
+          docker run --detach --rm --name coach-postgrest --network host \
+            -e PGRST_DB_URI=postgres://coach_fixture_gateway:fixture-only-pass@127.0.0.1:5432/coach_fixture \
+            -e PGRST_DB_SCHEMAS=public -e PGRST_DB_ANON_ROLE=anon \
+            -e PGRST_JWT_SECRET="$COACH_FIXTURE_JWT_SECRET" \
+            -e PGRST_SERVER_HOST=127.0.0.1 -e PGRST_SERVER_PORT=3311 \
+            postgrest/postgrest:v12.2.12
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --output /dev/null http://127.0.0.1:3311/; then exit 0; fi
+            sleep 1
+          done
+          docker logs coach-postgrest
+          exit 1
+      - name: Run coach API persistence contract
+        run: node --import tsx --test tests/database/mock-coach-postgrest.integration.ts
