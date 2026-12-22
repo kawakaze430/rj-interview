@@ -45,6 +45,12 @@ export interface CoachCheckpoint {
   stageId: string;
   coachPrompt: string;
   candidateTurn?: string;
+  /** Prompt/stage that the saved response actually answered. */
+  answeredStageId?: string;
+  answeredPrompt?: string;
+  /** Server-bound fingerprint of the versioned update, for exact replay. */
+  requestVersion?: number;
+  requestFingerprint?: string;
   guidanceScore: number;
   checksum: string;
   recordedAt: string;
@@ -59,6 +65,7 @@ export interface MockCoachPayload {
   stages: CoachStageNode[];
   compiledExecutionOrder: string[];
   currentStageId: string;
+  completed?: boolean;
   checkpoints: CoachCheckpoint[];
   degradedMode: boolean;
   fallbackReason?: string;

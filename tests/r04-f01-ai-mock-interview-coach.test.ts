@@ -123,3 +123,23 @@ test("mock coach binds create retries to the actor and original payload after ed
     { code: "IDEMPOTENCY_CONFLICT", status: 409 });
   assert.equal(usage, 1);
 });
+
+test("answers bind to the preceding prompt and the final answer completes the plan", () => {
+  const first = plan();
+  const next = advanceMockCoachPlan(first, { ...input, candidateTurn: "My introduction" }, false);
+  assert.equal(next.currentStageId, "technical");
+  assert.equal(next.completed, false);
+  assert.equal(next.checkpoints.at(-1)?.answeredStageId, "intro");
+  assert.equal(next.checkpoints.at(-1)?.answeredPrompt, first.checkpoints[0].coachPrompt);
+  const final = advanceMockCoachPlan(next, { ...input, expectedVersion: 2, candidateTurn: "My technical answer" }, false);
+  assert.equal(final.completed, true);
+  assert.equal(final.checkpoints.at(-1)?.answeredStageId, "technical");
+  assert.throws(() => advanceMockCoachPlan(final, { ...input, candidateTurn: "Duplicate final answer" }, false),
+    { code: "INTERVIEW_COMPLETE", status: 409 });
+});
+test("an answer cannot rewind or replace the current interview plan", () => {
+  assert.throws(() => advanceMockCoachPlan(plan(), { ...input, currentStageId: "intro", candidateTurn: "answer" }, false),
+    { code: "INVALID_TRANSITION", status: 400 });
+  assert.throws(() => advanceMockCoachPlan(plan(), { ...input, stages: [stage("new")], candidateTurn: "answer" }, false),
+    { code: "INVALID_TRANSITION", status: 400 });
+});

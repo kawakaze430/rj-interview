@@ -20,7 +20,7 @@ export function MockCoachPanel() {
   const checkpoints = session?.payload_json.checkpoints ?? [];
   const latest = checkpoints.at(-1);
   const previous = checkpoints.at(-2);
-  const finished = Boolean(latest?.candidateTurn && previous?.stageId === latest.stageId
+  const finished = session?.payload_json.completed ?? Boolean(latest?.candidateTurn && previous?.stageId === latest.stageId
     && latest.stageId === session?.payload_json.compiledExecutionOrder.at(-1));
 
   async function start(event: FormEvent<HTMLFormElement>) {
@@ -143,7 +143,7 @@ export function MockCoachPanel() {
             <ol className="mt-2 list-decimal space-y-2 pl-5">
               {checkpoints.map((point) => (
                 <li key={point.stepIndex}>
-                  <p>{point.coachPrompt}</p>
+                  <p>{point.answeredPrompt ?? point.coachPrompt}</p>
                   {point.candidateTurn && <p>Saved answer: {point.candidateTurn}</p>}
                   {point.candidateTurn && <p>Guidance score: {point.guidanceScore}</p>}
                 </li>

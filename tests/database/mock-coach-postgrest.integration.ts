@@ -84,7 +84,16 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
   assert.deepEqual(updates.map((reply) => reply.status).sort(), [200, 409]);
   const saved = await handlers.GET(makeAuthRequest(endpoint + "?id=" + id, { apiKey }));
   assert.equal(saved.status, 200);
-  assert.equal((await saved.json()).data.version, 2);
+  const savedRow = (await saved.json()).data;
+  assert.equal(savedRow.version, 2);
+  assert.equal(savedRow.payload_json.completed, true);
+  const winnerAnswer = savedRow.payload_json.checkpoints.at(-1).candidateTurn;
+  const retryPatch = await patch(winnerAnswer);
+  assert.equal(retryPatch.status, 200);
+  const retryPatchBody = await retryPatch.json();
+  assert.equal(retryPatchBody.replayed, true);
+  assert.equal(retryPatchBody.data.version, 2);
+  assert.equal(retryPatchBody.data.payload_json.checkpoints.length, 2);
 
   const replay = await create(input, "text/event-stream");
   assert.match(replay.headers.get("content-type") ?? "", /text\/event-stream/);

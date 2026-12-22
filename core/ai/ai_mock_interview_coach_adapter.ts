@@ -97,6 +97,7 @@ export function compileMockCoachPlan(
     stages: input.stages,
     compiledExecutionOrder: executionOrder,
     currentStageId: firstStageId,
+    completed: false,
     checkpoints: [checkpoint],
     degradedMode,
     ...(degradedMode && fallbackReason ? { fallbackReason } : {}),
@@ -108,6 +109,7 @@ export function advanceMockCoachPlan(
   input: UpdateMockCoachInput,
   degradedMode: boolean,
   fallbackReason?: string,
+  requestFingerprint?: string,
 ): MockCoachPayload {
   const stages = input.stages ?? existing.stages;
   const executionOrder = validateAndSortDag(
@@ -122,7 +124,28 @@ export function advanceMockCoachPlan(
       400,
     );
   }
+  const priorPoint = existing.checkpoints.at(-1);
+  const previousPoint = existing.checkpoints.at(-2);
+  const priorComplete = existing.completed ?? Boolean(
+    priorPoint?.candidateTurn && previousPoint?.stageId === priorPoint.stageId
+      && priorPoint.stageId === existing.compiledExecutionOrder.at(-1)
+  );
+  if (priorComplete && !input.stages) {
+    throw new DomainError("INTERVIEW_COMPLETE", "This interview has already finished.", 409);
+  }
+  if (input.candidateTurn && input.stages) {
+    throw new DomainError("INVALID_TRANSITION", "Save the answer separately from replacing the plan.", 400);
+  }
+  if (existing.checkpoints.length >= 128) {
+    throw new DomainError("CHECKPOINT_LIMIT", "This interview has reached its checkpoint limit.", 409);
+  }
   const currentIdx = executionOrder.indexOf(existing.currentStageId);
+  const expectedNext = executionOrder[Math.min(currentIdx + 1, executionOrder.length - 1)];
+  if (input.candidateTurn && (currentIdx < 0 ||
+      (input.currentStageId !== undefined && input.currentStageId !== expectedNext))) {
+    throw new DomainError("INVALID_TRANSITION", "An answer must advance from the current stage in plan order.", 400);
+  }
+  const completed = Boolean(input.candidateTurn && currentIdx === executionOrder.length - 1);
   const nextStageId =
     input.currentStageId ??
     executionOrder[Math.min(currentIdx + 1, executionOrder.length - 1)];
@@ -138,13 +161,23 @@ export function advanceMockCoachPlan(
     stepIndex,
     stageId: nextStageId,
     coachPrompt: nextPrompt,
-    ...(input.candidateTurn ? { candidateTurn: input.candidateTurn } : {}),
+    ...(input.candidateTurn ? {
+      candidateTurn: input.candidateTurn,
+      answeredStageId: existing.currentStageId,
+      answeredPrompt: priorPoint?.coachPrompt ?? "",
+    } : {}),
+    ...(requestFingerprint ? { requestVersion: input.expectedVersion, requestFingerprint } : {}),
     guidanceScore,
     checksum: computeSha256Hex({
       prev: existing.checkpoints[existing.checkpoints.length - 1]?.checksum ?? "genesis",
       stepIndex,
       stageId: nextStageId,
       candidateTurn: input.candidateTurn ?? "",
+      answeredStageId: input.candidateTurn ? existing.currentStageId : null,
+      answeredPrompt: input.candidateTurn ? priorPoint?.coachPrompt ?? "" : null,
+      coachPrompt: nextPrompt,
+      completed,
+      requestFingerprint: requestFingerprint ?? null,
       guidanceScore,
     }),
     recordedAt: new Date().toISOString(),
@@ -155,6 +188,7 @@ export function advanceMockCoachPlan(
     stages,
     compiledExecutionOrder: executionOrder,
     currentStageId: nextStageId,
+    completed,
     checkpoints: [...existing.checkpoints, checkpoint],
     degradedMode,
   };

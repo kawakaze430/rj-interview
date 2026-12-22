@@ -173,7 +173,7 @@ export function createMockCoachRouteHandlers(deps?: {
       }
       const result = await service.advanceCheckpoint(auth.principal, parsed.data);
       return noStoreJson(
-        { data: result.record, event: result.event },
+        { data: result.record, event: result.event, replayed: result.replayed },
         { status: 200 },
       );
     } catch (err) {

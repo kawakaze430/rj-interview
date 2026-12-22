@@ -189,7 +189,28 @@ export class AiMockInterviewCoachService {
       throw new DomainError("NOT_FOUND", "Mock interview coach session not found.", 404);
     }
 
+    const requestFingerprint = computeSha256Hex({ actorId: principal.actorId, input });
+    const replay = (record: CoreStateRow<MockCoachPayload>): MockCoachExecutionResult | null => {
+      if (!record.payload_json.checkpoints.some(point =>
+          point.requestVersion === input.expectedVersion && point.requestFingerprint === requestFingerprint)) {
+        return null;
+      }
+      return {
+        record,
+        event: buildCloudEvent({
+          source: "/api/v2/rj_interview/ai-mock-interview-coach",
+          type: F01_EVENT_TYPE,
+          subject: record.id,
+          tenantId: principal.tenantId,
+          auditChecksum: record.audit_checksum,
+          data: record.payload_json,
+        }),
+        replayed: true,
+      };
+    };
     if (existing.version !== input.expectedVersion) {
+      const prior = replay(existing);
+      if (prior) return prior;
       throw versionConflict(input.expectedVersion);
     }
 
@@ -201,6 +222,7 @@ export class AiMockInterviewCoachService {
       input,
       degraded,
       degraded ? "SES-2 deterministic state-machine fallback active" : undefined,
+      requestFingerprint,
     );
     const auditChecksum = computeSha256Hex({
       id: existing.id,
@@ -220,6 +242,9 @@ export class AiMockInterviewCoachService {
     });
 
     if (!updated) {
+      const winner = await this.deps.repository.findById(principal.tenantId, input.id);
+      const prior = winner && replay(winner);
+      if (prior) return prior;
       throw versionConflict(input.expectedVersion);
     }
 

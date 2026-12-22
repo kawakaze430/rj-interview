@@ -71,3 +71,21 @@ test("concurrent checkpoint writes still conflict at the repository boundary", a
   assert.equal(saved.version, 2);
   assert.equal(saved.payload_json.checkpoints.length, 2);
 });
+
+test("identical concurrent and delayed checkpoint retries replay the committed update", async () => {
+  const { coach, id } = await setup();
+  const update = { id, expectedVersion: 1, candidateTurn: "First answer", simulateDegraded: false };
+  const outcomes = await Promise.all([
+    coach.advanceCheckpoint(principal, update),
+    coach.advanceCheckpoint(principal, update),
+  ]);
+  assert.equal(outcomes.filter(result => result.replayed).length, 1);
+  assert.ok(outcomes.every(result => result.record.version === 2));
+  await coach.advanceCheckpoint(principal, { ...update, expectedVersion: 2, candidateTurn: "Final answer" });
+  const replay = await coach.advanceCheckpoint(principal, update);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.record.version, 3);
+  assert.equal(replay.record.payload_json.checkpoints.length, 3);
+  await assert.rejects(coach.advanceCheckpoint(principal, { ...update, candidateTurn: "different" }), { code: "VERSION_CONFLICT" });
+  await assert.rejects(coach.advanceCheckpoint({ ...principal, actorId: "other" }, update), { code: "VERSION_CONFLICT" });
+});
