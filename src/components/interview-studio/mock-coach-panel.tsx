@@ -3,6 +3,8 @@
 import { useRef, useState, type FormEvent } from "react";
 import { readCoachCreation, readCoachSession, type CoachSession } from "./mock-coach-client";
 
+import { MOCK_COACH_SCHEMA_VERSION } from "../../../core/ai/ai_mock_interview_coach_contract";
+
 const endpoint = "/api/v2/rj_interview/ai-mock-interview-coach";
 const field = "rounded border border-border bg-background px-3 py-2";
 const button = "rounded bg-primary px-4 py-2 font-medium text-primary-foreground disabled:opacity-50";
@@ -26,6 +28,7 @@ export function MockCoachPanel() {
     if (pending.current) return;
     const form = new FormData(event.currentTarget);
     const body = JSON.stringify({
+      schemaVersion: MOCK_COACH_SCHEMA_VERSION,
       candidateName: String(form.get("candidate") ?? "").trim(),
       targetRole: String(form.get("role") ?? "").trim(),
       difficulty: form.get("difficulty"),
@@ -72,7 +75,7 @@ export function MockCoachPanel() {
       const response = await fetch(endpoint, {
         method: "PATCH", credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: session.id, expectedVersion: session.version, candidateTurn }),
+        body: JSON.stringify({ schemaVersion: MOCK_COACH_SCHEMA_VERSION, id: session.id, expectedVersion: session.version, candidateTurn }),
       });
       if (response.status === 409) {
         const current = await fetch(`${endpoint}?id=${encodeURIComponent(session.id)}`, {

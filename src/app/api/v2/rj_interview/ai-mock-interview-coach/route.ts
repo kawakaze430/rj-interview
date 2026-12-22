@@ -20,8 +20,16 @@ import {
 import { AiMockInterviewCoachService } from "../../../../../../core/ai/ai_mock_interview_coach_service";
 import { streamMockCoachCreation } from "../../../../../../core/ai/ai_mock_interview_coach_stream";
 
+import { isSupportedMockCoachRequest } from "../../../../../../core/ai/ai_mock_interview_coach_contract";
+
+function assertSupportedVersion(body: unknown): void {
+  if (!isSupportedMockCoachRequest(body)) {
+    throw new DomainError("UNSUPPORTED_SCHEMA_VERSION", "Mock coach schemaVersion must be 1.", 400);
+  }
+}
+
 function handleRouteError(err: unknown): Response {
-  if (err instanceof DomainError) {
+  if (err instanceof DomainError && (err.status < 500 || err.code === "COACH_STORAGE_UNAVAILABLE")) {
     return noStoreJson(
       {
         error: {
@@ -43,7 +51,7 @@ function handleRouteError(err: unknown): Response {
     {
       error: {
         code: "INTERNAL_ERROR",
-        message: err instanceof Error ? err.message : "Unexpected internal error.",
+        message: "Unexpected internal error.",
       },
     },
     { status: 500 },
@@ -97,6 +105,7 @@ export function createMockCoachRouteHandlers(deps?: {
 
     try {
       const body = await request.json().catch(() => null);
+      assertSupportedVersion(body);
       const parsed = CreateMockCoachSchema.safeParse(body);
       if (!parsed.success) {
         return noStoreJson(
@@ -148,6 +157,7 @@ export function createMockCoachRouteHandlers(deps?: {
 
     try {
       const body = await request.json().catch(() => null);
+      assertSupportedVersion(body);
       const parsed = UpdateMockCoachSchema.safeParse(body);
       if (!parsed.success) {
         return noStoreJson(
@@ -182,6 +192,7 @@ export function createMockCoachRouteHandlers(deps?: {
       const url = new URL(request.url);
       const idParam = url.searchParams.get("id");
       const rawBody = idParam ? { id: idParam } : await request.json().catch(() => null);
+      assertSupportedVersion(rawBody);
       const parsed = DeleteMockCoachSchema.safeParse(rawBody);
       if (!parsed.success) {
         return noStoreJson(
