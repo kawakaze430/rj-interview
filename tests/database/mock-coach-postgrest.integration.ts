@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 import { createServerClient } from "@supabase/ssr";
@@ -20,12 +21,12 @@ function token(role: "service_role" | "authenticated", subject = actorId) {
   assert.ok(jwtSecret);
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const unsigned = encode({ alg: "HS256", typ: "JWT" }) + "." + encode({
-    role, sub: subject, aud: "authenticated", exp: Math.floor(Date.now() / 1000) + 600,
+    role, sub: subject, aud: "authenticated", exp: Math.floor(Date.now() / 1000) + 1200,
   });
   return unsigned + "." + createHmac("sha256", jwtSecret).update(unsigned).digest("base64url");
 }
 
-test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", { timeout: 240_000 }, async (t) => {
+test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", { timeout: 720_000 }, async (t) => {
   const authToken = token("authenticated");
   const authUser = { id: actorId, aud: "authenticated", role: "authenticated", email: "coach-fixture@example.test",
     app_metadata: { provider: "email", providers: ["email"] }, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" };
@@ -140,7 +141,7 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
   });
   assert.ok([401, 403, 404].includes(refused.status), `Expected permission refusal; received ${refused.status}`);
 
-  await t.test("authenticated dashboard uses actual Next routes and persisted checkpoints", { timeout: 180_000 }, async () => {
+  await t.test("authenticated dashboard uses actual Next routes and persisted checkpoints", { timeout: 660_000 }, async (dashboardTest) => {
     const origin = process.env.SUPABASE_URL!;
     // Use the real SSR client to establish synthetic cookie storage; no app auth bypass.
     const cookieJar = new Map<string, string>();
@@ -161,10 +162,22 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
     const port = (free.address() as AddressInfo).port;
     await new Promise<void>((resolve, reject) => free.close(error => error ? reject(error) : resolve()));
     appOrigin = `http://127.0.0.1:${port}`;
-    const child = spawn(process.execPath, ["node_modules/next/dist/bin/next", "dev", "--hostname", "127.0.0.1", "--port", String(port)], {
-      env: { ...process.env, NODE_ENV: "development", NEXT_TELEMETRY_DISABLED: "1",
-        NEXT_PUBLIC_SUPABASE_URL: origin, NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
-        GEMINI_API_KEY: "build-placeholder" }, stdio: ["ignore", "pipe", "pipe"],
+    const serverEnv = { ...process.env, NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1",
+      NODE_OPTIONS: "--max-old-space-size=4096",
+      NEXT_PUBLIC_SUPABASE_URL: origin, NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+      GEMINI_API_KEY: "build-placeholder" };
+    // Compile against the same synthetic fixture URL used by the browser, then serve the production build.
+    const build = spawn(process.execPath, ["node_modules/next/dist/bin/next", "build"], {
+      env: serverEnv, stdio: "inherit",
+    });
+    try {
+      const [code] = await once(build, "exit");
+      assert.equal(code, 0, "production build failed");
+    } finally {
+      if (build.exitCode === null) build.kill("SIGTERM");
+    }
+    const child = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
+      env: serverEnv, stdio: ["ignore", "pipe", "pipe"],
     });
     // Do not print response bodies or token-bearing request headers.
     child.stdout?.on("data", chunk => process.stdout.write(chunk));
@@ -174,7 +187,7 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
       let ready = false;
       const deadline = Date.now() + 60_000;
       while (Date.now() < deadline) {
-        assert.equal(child.exitCode, null, "Next development server exited");
+        assert.equal(child.exitCode, null, "Next production server exited");
         try {
           const health = await fetch(appOrigin + "/login", { signal: AbortSignal.timeout(5_000) });
           await health.body?.cancel();
@@ -182,7 +195,7 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
         } catch { /* still starting */ }
         await delay(250);
       }
-      assert.ok(ready, "Next development server did not start");
+      assert.ok(ready, "Next production server did not start");
 
       browser = await chromium.launch({ headless: true });
       const context = await browser.newContext();
@@ -221,7 +234,100 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
       assert.equal(persisted.payload_json.completed, true);
       assert.deepEqual(persisted.payload_json.checkpoints.slice(1).map(point => point.candidateTurn), answers);
       assert.equal(await repository.getTotalConsumedUnits(tenantId, "R04-F01"), 2);
+      const cookies = (await context.cookies(appOrigin)).map(c => c.name + "=" + c.value).join("; ");
+      assert.ok(cookies.length > 0);
       await context.close();
+      await browser.close();
+      browser = undefined;
+
+      await dashboardTest.test("bounded authenticated control-operation and fallback benchmark", { timeout: 60_000 }, async (perfTest) => {
+        const headers = { cookie: cookies, "content-type": "application/json" };
+        const endpointUrl = appOrigin + endpoint;
+        const getUrl = endpointUrl + "?id=" + encodeURIComponent(persisted.id);
+        // Measure the full HTTP request including session lookup, tenant lookup and PostgreSQL.
+        // This is one production Next process on a shared CI runner, not proof of deployed-pod capacity.
+        function processTreeRss(pid: number): number {
+          const status = readFileSync(`/proc/${pid}/status`, "utf8");
+          const own = Number(/^VmRSS:\s+(\d+)\s+kB/m.exec(status)?.[1] ?? 0) * 1024;
+          const children = readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim().split(/\s+/)
+            .filter(Boolean).map(Number);
+          return own + children.reduce((total, childPid) => {
+            try { return total + processTreeRss(childPid); } catch { return total; }
+          }, 0);
+        }
+        assert.ok(child.pid);
+        const appPid = child.pid;
+        let peakRssBytes = processTreeRss(appPid);
+        assert.ok(peakRssBytes > 0, "production process RSS unavailable");
+        const memorySampler = setInterval(() => {
+          try { peakRssBytes = Math.max(peakRssBytes, processTreeRss(appPid)); }
+          catch { /* any exited process will also be detected by failed requests */ }
+        }, 250);
+        async function controlRead(): Promise<number> {
+          const began = performance.now();
+          const response = await fetch(getUrl, { headers, signal: AbortSignal.timeout(10_000) });
+          assert.equal(response.status, 200);
+          const body = await response.json();
+          assert.equal(body.data.id, persisted!.id);
+          return performance.now() - began;
+        }
+        async function sample(concurrency: number, durationMs: number) {
+          const latencies: number[] = [];
+          const start = performance.now();
+          const until = start + durationMs;
+          // At most 64 loopback-only workers, with a fixed end time and per-request timeout.
+          const outcomes = await Promise.allSettled(Array.from({ length: concurrency }, async () => {
+            while (performance.now() < until) latencies.push(await controlRead());
+          }));
+          const failures = outcomes.filter(r => r.status === "rejected");
+          assert.equal(failures.length, 0, "one or more synthetic HTTP requests failed");
+          const elapsedSeconds = (performance.now() - start) / 1000;
+          latencies.sort((a, b) => a - b);
+          assert.ok(latencies.length > 0, "no completed control operations");
+          return { concurrency, samples: latencies.length,
+            p95Ms: latencies[Math.ceil(latencies.length * 0.95) - 1],
+            opsPerSecond: latencies.length / elapsedSeconds };
+        }
+        try {
+          await sample(4, 1_000); // warm connections before measuring
+          const light = await sample(8, 3_000);
+          const loaded = await sample(32, 5_000);
+          const saturated = await sample(64, 5_000);
+
+          const fallbackSamples: number[] = [];
+          for (let n = 0; n < 5; n += 1) {
+            const fallbackStarted = performance.now();
+            const fallback = await fetch(endpointUrl, { method: "POST", signal: AbortSignal.timeout(10_000),
+              headers: { ...headers, "idempotency-key": "fixture-fallback-acceptance-" + n },
+              body: JSON.stringify({ ...input, simulateDegraded: true, candidateName: "Fallback synthetic candidate " + n }) });
+            assert.equal(fallback.status, 201);
+            const fallbackResult = await fallback.json();
+            fallbackSamples.push(performance.now() - fallbackStarted);
+            assert.equal(fallbackResult.data.status, "DEGRADED");
+            assert.equal(fallbackResult.data.payload_json.degradedMode, true);
+            assert.match(fallbackResult.data.payload_json.checkpoints[0].coachPrompt, /Deterministic Fallback/);
+          }
+          const fallbackMs = Math.max(...fallbackSamples);
+          peakRssBytes = Math.max(peakRssBytes, processTreeRss(appPid));
+          const eligible = [light, loaded, saturated].filter(run => run.p95Ms < 180);
+          const bestEligibleOps = Math.max(0, ...eligible.map(run => run.opsPerSecond));
+          const metrics = { scope: "CI production Next process; synthetic auth; loopback DB; read-only control load",
+            light, loaded, saturated, fallbackSamples, fallbackMs, peakRssBytes, bestEligibleOps,
+            targets: { p95Ms: 180, opsPerSecond: 500, fallbackMs: 500, maxRssBytes: 1_200_000_000 } };
+          perfTest.diagnostic("R04-F01 acceptance metrics: " + JSON.stringify(metrics));
+          assert.equal(await repository.getTotalConsumedUnits(tenantId, "R04-F01"), 7);
+          // Fail explicitly rather than declaring a performance target satisfied by a fixture pass.
+          const unmet = [
+            light.p95Ms >= 180 ? "control P95" : null,
+            bestEligibleOps < 500 ? "500 ops/sec below 180ms P95" : null,
+            fallbackMs >= 500 ? "deterministic fallback (max of five requests)" : null,
+            peakRssBytes > 1_200_000_000 ? "production process RSS" : null,
+          ].filter(Boolean);
+          assert.deepEqual(unmet, [], "CI fixture performance targets not met; see measured metrics");
+        } finally {
+          clearInterval(memorySampler);
+        }
+      });
     } finally {
       await browser?.close();
       if (child.exitCode === null) {

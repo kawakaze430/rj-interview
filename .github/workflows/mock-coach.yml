@@ -35,7 +35,7 @@ jobs:
   postgrest:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 20
     env:
       COACH_FIXTURE_JWT_SECRET: mock-coach-ci-fixture-only-7332b41b1bf81f08
     steps:
