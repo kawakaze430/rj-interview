@@ -4,7 +4,7 @@ import { createServer, request } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
 import type { AddressInfo } from "node:net";
-import type { AuthenticatedPrincipal } from "../../src/lib/server-auth-guard";
+import { createMockAuthLookup, makeAuthRequest } from "../helpers/batch1-test-harness";
 
 const dbApi = "http://127.0.0.1:3311";
 const jwtSecret = process.env.COACH_FIXTURE_JWT_SECRET;
@@ -21,7 +21,7 @@ function token(role: "service_role" | "authenticated") {
   return unsigned + "." + createHmac("sha256", jwtSecret).update(unsigned).digest("base64url");
 }
 
-test("coach repository commits once through a local PostgREST and PostgreSQL", { timeout: 30_000 }, async (t) => {
+test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", { timeout: 30_000 }, async (t) => {
   const proxy = createServer((incoming, outgoing) => {
     const path = incoming.url;
     if (!path?.startsWith("/rest/v1/")) {
@@ -45,29 +45,57 @@ test("coach repository commits once through a local PostgREST and PostgreSQL", {
   process.env.SUPABASE_URL = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
   process.env.SUPABASE_SERVICE_ROLE_KEY = token("service_role");
   const { createMockCoachSupabaseRepository } = await import("../../core/ai/ai_mock_interview_coach_adapter");
-  const { AiMockInterviewCoachService } = await import("../../core/ai/ai_mock_interview_coach_service");
+  const { createMockCoachRouteHandlers } = await import(
+    "../../src/app/api/v2/rj_interview/ai-mock-interview-coach/route"
+  );
   const repository = createMockCoachSupabaseRepository();
-  const service = new AiMockInterviewCoachService({ repository });
-  const principal: AuthenticatedPrincipal = {
-    tenantId, actorId, role: "OWNER", permissions: ["core:read", "core:write"], authMethod: "api_key",
-  };
-  const input = { candidateName: "Synthetic candidate", targetRole: "Engineer", difficulty: "mid" as const,
-    simulateDegraded: false, stages: [{ id: "intro", stageType: "intro" as const,
+  const apiKey = "dlv_synthetic_coach_postgrest";
+  const otherApiKey = "dlv_synthetic_coach_other_tenant";
+  const endpoint = "/api/v2/rj_interview/ai-mock-interview-coach";
+  const handlers = createMockCoachRouteHandlers({ repository, authLookup: createMockAuthLookup([
+    { apiKey, userId: actorId, tenantId, role: "OWNER" },
+    { apiKey: otherApiKey, userId: "00000000-0000-0000-0000-000000000202", tenantId: otherTenantId, role: "OWNER" },
+  ]) });
+  const input = { schemaVersion: 1, candidateName: "Synthetic candidate", targetRole: "Engineer",
+    difficulty: "mid", stages: [{ id: "intro", stageType: "intro",
       promptTemplate: "Describe a project", dependsOn: [], timeBudgetSec: 300 }] };
   const key = "postgrest-coach-race";
-  const result = await Promise.all(Array.from({ length: 6 }, () => service.createSession(principal, input, key)));
-  const id = result[0].record.id;
-  assert.equal(result.filter(({ replayed }) => !replayed).length, 1);
-  assert.ok(result.every(({ record }) => record.id === id));
+  const create = (body: unknown = input, accept = "application/json") =>
+    handlers.POST(makeAuthRequest(endpoint, { method: "POST", apiKey, body,
+      headers: { "idempotency-key": key, accept } }));
+
+  assert.equal((await handlers.POST(makeAuthRequest(endpoint, { method: "POST", body: input }))).status, 401);
+  const responses = await Promise.all(Array.from({ length: 6 }, () => create()));
+  assert.equal(responses.filter(({ status }) => status === 201).length, 1);
+  assert.equal(responses.filter(({ status }) => status === 200).length, 5);
+  const result = await Promise.all(responses.map((reply) => reply.json()));
+  const id = result[0].data.id;
+  assert.ok(result.every(({ data }) => data.id === id && data.version === 1));
   assert.equal(await repository.getTotalConsumedUnits(tenantId, "R04-F01"), 1);
   assert.equal((await repository.listByTenant(tenantId)).length, 1);
-  await assert.rejects(service.createSession(principal, { ...input, targetRole: "Analyst" }, key),
-    { status: 409, code: "IDEMPOTENCY_CONFLICT" });
-  await assert.rejects(service.getById({ ...principal, tenantId: otherTenantId }, id), { status: 404 });
-  const edited = await service.advanceCheckpoint(principal, { id, expectedVersion: 1,
-    candidateTurn: "I measured a 20% improvement.", simulateDegraded: false });
-  assert.equal(edited.record.version, 2);
-  assert.equal((await service.createSession(principal, input, key)).record.version, 2);
+
+  const changed = await create({ ...input, targetRole: "Analyst" });
+  assert.equal(changed.status, 409);
+  assert.equal((await changed.json()).error.code, "IDEMPOTENCY_CONFLICT");
+  assert.equal((await handlers.GET(makeAuthRequest(endpoint + "?id=" + id, { apiKey: otherApiKey }))).status, 404);
+  const patch = (answer: string) => handlers.PATCH(makeAuthRequest(endpoint, { method: "PATCH", apiKey,
+    body: { schemaVersion: 1, id, expectedVersion: 1, candidateTurn: answer } }));
+  const updates = await Promise.all([patch("I measured a 20% improvement."), patch("I led a small team.")]);
+  assert.deepEqual(updates.map((reply) => reply.status).sort(), [200, 409]);
+  const saved = await handlers.GET(makeAuthRequest(endpoint + "?id=" + id, { apiKey }));
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).data.version, 2);
+
+  const replay = await create(input, "text/event-stream");
+  assert.match(replay.headers.get("content-type") ?? "", /text\/event-stream/);
+  const frames = (await replay.text()).trim().split("\n\n");
+  assert.equal(frames.length, 2);
+  assert.ok(frames[0].startsWith("event: progress\n"));
+  assert.ok(frames[1].startsWith("event: completed\n"));
+  const completed = JSON.parse(frames[1].split("\n")[1].slice("data: ".length));
+  assert.equal(completed.replayed, true);
+  assert.equal(completed.record.id, id);
+  assert.equal(completed.record.version, 2);
   assert.equal(await repository.getTotalConsumedUnits(tenantId, "R04-F01"), 1);
 
   const refused = await fetch(dbApi + "/rpc/rj_interview_core_insert_with_usage", {
