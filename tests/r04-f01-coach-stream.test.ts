@@ -47,3 +47,13 @@ test("a late failure after the client cancels does not reject the response task"
   pending.reject(new Error("late failure"));
   await new Promise<void>((resolve) => setImmediate(resolve));
 });
+
+test("SSE preserves the retryable storage failure code without leaking diagnostics", async () => {
+  const response = streamMockCoachCreation(async () => {
+    throw new DomainError("COACH_STORAGE_UNAVAILABLE", "private database diagnostics", 503);
+  });
+  const events = await response.text();
+  assert.match(events, /"status":503/);
+  assert.match(events, /"code":"COACH_STORAGE_UNAVAILABLE"/);
+  assert.doesNotMatch(events, /private database diagnostics|event: completed/);
+});

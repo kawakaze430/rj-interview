@@ -27,13 +27,17 @@ export function streamMockCoachCreation(
         .catch((err: unknown) => {
           const clientError =
             err instanceof DomainError && err.status >= 400 && err.status < 500;
+          const storageUnavailable =
+            err instanceof DomainError && err.status === 503 && err.code === "COACH_STORAGE_UNAVAILABLE";
           const retryAfterSeconds =
             clientError && err.status === 429 ? err.details?.retryAfterSeconds : undefined;
           send("error", {
-            status: clientError ? err.status : 500,
+            status: clientError || storageUnavailable ? err.status : 500,
             error: {
-              code: clientError ? err.code : "INTERNAL_ERROR",
-              message: clientError ? err.message : "Could not create the interview session.",
+              code: clientError || storageUnavailable ? err.code : "INTERNAL_ERROR",
+              message: clientError ? err.message
+                : storageUnavailable ? "Interview storage is temporarily unavailable. Try again."
+                : "Could not create the interview session.",
               ...(typeof retryAfterSeconds === "number" ? { retryAfterSeconds } : {}),
             },
           });
