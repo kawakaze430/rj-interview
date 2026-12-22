@@ -162,7 +162,7 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
     const port = (free.address() as AddressInfo).port;
     await new Promise<void>((resolve, reject) => free.close(error => error ? reject(error) : resolve()));
     appOrigin = `http://127.0.0.1:${port}`;
-    const serverEnv = { ...process.env, NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1",
+    const serverEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1",
       NODE_OPTIONS: "--max-old-space-size=4096",
       NEXT_PUBLIC_SUPABASE_URL: origin, NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
       GEMINI_API_KEY: "build-placeholder" };
