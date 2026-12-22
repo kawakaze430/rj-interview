@@ -31,6 +31,7 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
   const authUser = { id: actorId, aud: "authenticated", role: "authenticated", email: "coach-fixture@example.test",
     app_metadata: { provider: "email", providers: ["email"] }, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" };
   let appOrigin = "";
+  let authUserLookups = 0;
   const proxy = createServer((incoming, outgoing) => {
     const path = incoming.url;
     // Only this loopback fixture recognizes its synthetic authenticated session token.
@@ -44,6 +45,7 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
       return;
     }
     if (path === "/auth/v1/user" && incoming.method === "GET") {
+      authUserLookups += 1;
       const valid = incoming.headers.authorization === "Bearer " + authToken;
       outgoing.writeHead(valid ? 200 : 401, { "content-type": "application/json" });
       outgoing.end(JSON.stringify(valid ? authUser : { message: "Invalid synthetic session" }));
@@ -203,6 +205,11 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
       // First establish that unauthenticated access to the actual dashboard is rejected.
       await page.goto(appOrigin + "/interview-studio", { timeout: 45_000 });
       await page.waitForURL("**/login", { timeout: 20_000 });
+      const anonymous = await fetch(appOrigin + endpoint + "?id=" + id, {
+        headers: { "x-tenant-id": tenantId, "x-actor-id": actorId },
+      });
+      assert.equal(anonymous.status, 401, "trusted identity cannot be supplied by headers");
+      await anonymous.body?.cancel();
       await context.addCookies([...cookieJar].map(([name, value]) => ({ name, value, url: appOrigin })));
       await context.addInitScript(() => localStorage.setItem("aural_onboarding_tour",
         JSON.stringify({ currentStep: 0, completed: true, dismissed: true })));
@@ -244,6 +251,11 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
         const headers = { cookie: cookies, "content-type": "application/json" };
         const endpointUrl = appOrigin + endpoint;
         const getUrl = endpointUrl + "?id=" + encodeURIComponent(persisted.id);
+        const beforeAuth = authUserLookups;
+        const authenticatedRead = await fetch(getUrl, { headers });
+        assert.equal(authenticatedRead.status, 200);
+        await authenticatedRead.json();
+        assert.equal(authUserLookups - beforeAuth, 1, "route must validate the session once, not twice");
         // Measure the full HTTP request including session lookup, tenant lookup and PostgreSQL.
         // This is one production Next process on a shared CI runner, not proof of deployed-pod capacity.
         function processTreeRss(pid: number): number {
