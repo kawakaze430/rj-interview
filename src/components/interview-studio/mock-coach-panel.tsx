@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
-import { readCoachCreation, readCoachSession, type CoachSession } from "./mock-coach-client";
+import { CoachCreationError, readCoachCreation, readCoachSession, type CoachSession } from "./mock-coach-client";
 
 import { MOCK_COACH_SCHEMA_VERSION } from "../../../core/ai/ai_mock_interview_coach_contract";
 
@@ -55,6 +55,8 @@ export function MockCoachPanel() {
       retry.current = null;
       setStatus("Interview ready.");
     } catch (failure) {
+      // A terminal job is no longer retryable; the next explicit Start click gets a fresh key.
+      if (failure instanceof CoachCreationError && failure.code === "COACH_JOB_FAILED") retry.current = null;
       setError(failure instanceof Error ? failure.message : "Could not start the interview.");
       setStatus("");
     } finally {

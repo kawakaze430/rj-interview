@@ -18,6 +18,7 @@ import {
   type MockCoachPayload,
 } from "../../../../../../core/ai/ai_mock_interview_coach_schema";
 import { AiMockInterviewCoachService } from "../../../../../../core/ai/ai_mock_interview_coach_service";
+import { SupabaseMockCoachJobs } from "../../../../../../core/ai/ai_mock_interview_coach_jobs";
 import { streamMockCoachCreation } from "../../../../../../core/ai/ai_mock_interview_coach_stream";
 
 import { isSupportedMockCoachRequest } from "../../../../../../core/ai/ai_mock_interview_coach_contract";
@@ -71,6 +72,10 @@ export function createMockCoachRouteHandlers(deps?: {
     rateLimiter: deps?.rateLimiter,
   });
 
+  // Caller-supplied repositories retain the deterministic unit-test execution port;
+  // every default production POST uses durable job storage.
+  const jobs = deps?.repository ? null : new SupabaseMockCoachJobs(service, repository);
+
   async function GET(request: Request): Promise<Response> {
     const auth = await authenticateServerRequest(request, {
       requiredPermission: "core:read",
@@ -123,8 +128,16 @@ export function createMockCoachRouteHandlers(deps?: {
       const idempotencyKey =
         request.headers.get("idempotency-key")?.trim() ||
         crypto.randomUUID();
-      const createSession = () =>
+      let createSession = () =>
         service.createSession(auth.principal, parsed.data, idempotencyKey);
+      if (jobs) {
+        // Previously persisted sessions (including legacy rows) keep their replay semantics.
+        const prior = await repository.findByIdempotencyKey(auth.principal.tenantId, idempotencyKey);
+        if (!prior) {
+          const jobId = await jobs.enqueue(auth.principal, parsed.data, idempotencyKey);
+          createSession = () => jobs.runOrReplay(jobId, auth.principal, parsed.data, idempotencyKey);
+        }
+      }
       const url = new URL(request.url);
       const wantsSse =
         url.searchParams.get("stream") === "sse" ||

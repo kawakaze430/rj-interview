@@ -7,6 +7,8 @@ on:
     branches: [prod/foundation-80pr]
     paths:
       - 'core/ai/ai_mock_interview_coach*'
+      - 'scripts/mock-coach-worker.ts'
+      - 'supabase/migrations/202612220001_mock_coach_jobs.sql'
       - 'src/app/api/v2/rj_interview/ai-mock-interview-coach/**'
       - 'src/components/interview-studio/mock-coach*'
       - 'tests/r04-f01-*'
@@ -67,7 +69,7 @@ jobs:
           INSERT INTO public.organization_members VALUES
             ('00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000201', 'OWNER');
           SQL
-          for migration in 202612180001_batch1_r04_f01_f05 202612210001_core_usage_totals 202612210003_core_atomic_usage; do
+          for migration in 202612180001_batch1_r04_f01_f05 202612210001_core_usage_totals 202612210003_core_atomic_usage 202612220001_mock_coach_jobs; do
             sudo -u postgres psql -X -v ON_ERROR_STOP=1 coach_fixture -f "supabase/migrations/$migration.sql"
           done
           sudo -u postgres psql -X -v ON_ERROR_STOP=1 coach_fixture <<'SQL'

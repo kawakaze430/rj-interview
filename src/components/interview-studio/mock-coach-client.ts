@@ -19,14 +19,18 @@ function sessionFrom(value: unknown): CoachSession {
   return row as CoachSession;
 }
 
+export class CoachCreationError extends Error {
+  constructor(message: string, readonly code?: string) { super(message); }
+}
+
 export async function readCoachCreation(
   response: Response,
   onAccepted: () => void,
 ): Promise<CoachSession> {
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.error?.message === "string"
-      ? body.error.message : `Could not start the interview (HTTP ${response.status}).`);
+    throw new CoachCreationError(typeof body?.error?.message === "string"
+      ? body.error.message : `Could not start the interview (HTTP ${response.status}).`, body?.error?.code);
   }
   if (!response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream")
       || !response.body) {
@@ -52,8 +56,8 @@ export async function readCoachCreation(
         const result = JSON.parse(data);
         if (event === "completed") return sessionFrom(result?.record);
         if (event === "error") {
-          throw new Error(typeof result?.error?.message === "string"
-            ? result.error.message : "Could not start the interview.");
+          throw new CoachCreationError(typeof result?.error?.message === "string"
+            ? result.error.message : "Could not start the interview.", result?.error?.code);
         }
         if (result?.stage === "accepted") onAccepted();
       }

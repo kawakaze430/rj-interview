@@ -143,6 +143,54 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
   });
   assert.ok([401, 403, 404].includes(refused.status), `Expected permission refusal; received ${refused.status}`);
 
+  await t.test("durable coach job recovers after a lost lease and charges once", async () => {
+    const { SupabaseMockCoachJobs } = await import("../../core/ai/ai_mock_interview_coach_jobs");
+    const { AiMockInterviewCoachService } = await import("../../core/ai/ai_mock_interview_coach_service");
+    const { CreateMockCoachSchema } = await import("../../core/ai/ai_mock_interview_coach_schema");
+    const jobs = new SupabaseMockCoachJobs(new AiMockInterviewCoachService({ repository }), repository);
+    const syntheticPrincipal = { tenantId: otherTenantId, actorId: "00000000-0000-0000-0000-000000000202",
+      role: "OWNER" as const, permissions: ["core:write" as const], authMethod: "session" as const };
+    const queuedInput = CreateMockCoachSchema.parse({ ...input, candidateName: "Interrupted synthetic job" });
+    const jobId = await jobs.enqueue(syntheticPrincipal, queuedInput, "recoverable-fixture");
+    assert.equal(await jobs.enqueue(syntheticPrincipal, queuedInput, "recoverable-fixture"), jobId);
+    await assert.rejects(jobs.enqueue(syntheticPrincipal, { ...queuedInput, targetRole: "Other" }, "recoverable-fixture"),
+      { code: "IDEMPOTENCY_CONFLICT" });
+    await assert.rejects(jobs.enqueue({ ...syntheticPrincipal, actorId }, queuedInput, "recoverable-fixture"),
+      { code: "IDEMPOTENCY_CONFLICT" });
+    const lost = await jobs.claim(jobId, 1);
+    assert.ok(lost);
+    assert.equal(await jobs.claim(jobId), null);
+    await delay(1150); // Simulate a worker loss, with no deployment or real data.
+    const recovered = await jobs.claim(jobId);
+    assert.ok(recovered);
+    assert.notEqual(recovered.lease_id, lost.lease_id);
+    assert.equal(await jobs.finish(lost, null, "VALIDATION_ERROR", false), false);
+    const completedJob = await jobs.execute(recovered);
+    assert.equal(completedJob.record.tenant_id, otherTenantId);
+    assert.equal((await jobs.runOrReplay(jobId, syntheticPrincipal, queuedInput, "recoverable-fixture")).record.id,
+      completedJob.record.id);
+    assert.equal(await repository.getTotalConsumedUnits(otherTenantId, "R04-F01"), 1);
+    const { supabaseAdmin } = await import("../../src/lib/supabase/admin");
+    const { data: row, error } = await supabaseAdmin.from("rj_interview_mock_coach_jobs")
+      .select("status,input_json,session_id").eq("id", jobId).single();
+    assert.equal(error, null);
+    assert.equal(row?.status, "completed");
+    assert.equal(row?.input_json, null);
+    assert.equal(row?.session_id, completedJob.record.id);
+    const pendingInput = { ...queuedInput, candidateName: "Worker-only synthetic job" };
+    const backgroundId = await jobs.enqueue(syntheticPrincipal, pendingInput, "worker-only-fixture");
+    assert.equal(await jobs.runNext(), true);
+    assert.equal((await jobs.runOrReplay(backgroundId, syntheticPrincipal, pendingInput, "worker-only-fixture")).replayed, true);
+    assert.equal(await repository.getTotalConsumedUnits(otherTenantId, "R04-F01"), 2);
+
+    const unprivileged = await fetch(dbApi + "/rpc/rj_mock_coach_claim", {
+      method: "POST", headers: { authorization: `Bearer ${token("authenticated")}`, "content-type": "application/json" },
+      body: JSON.stringify({ p_job_id: jobId, p_lease_seconds: 30 }),
+    });
+    assert.ok([401, 403, 404].includes(unprivileged.status));
+    await unprivileged.body?.cancel();
+  });
+
   await t.test("authenticated dashboard uses actual Next routes and persisted checkpoints", { timeout: 660_000 }, async (dashboardTest) => {
     const origin = process.env.SUPABASE_URL!;
     // Use the real SSR client to establish synthetic cookie storage; no app auth bypass.
