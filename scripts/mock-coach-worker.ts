@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { createMockCoachSupabaseRepository } from "../core/ai/ai_mock_interview_coach_adapter";
 import { AiMockInterviewCoachService } from "../core/ai/ai_mock_interview_coach_service";
+import { createMockCoachPoolHealth } from "../core/ai/ai_mock_interview_coach_health";
 import { SupabaseMockCoachJobs } from "../core/ai/ai_mock_interview_coach_jobs";
 
 async function main() {
@@ -8,7 +9,7 @@ async function main() {
     throw new Error("Coach worker requires a configured Supabase service role.");
   }
   const repository = createMockCoachSupabaseRepository();
-  const jobs = new SupabaseMockCoachJobs(new AiMockInterviewCoachService({ repository }), repository);
+  const jobs = new SupabaseMockCoachJobs(new AiMockInterviewCoachService({ repository, poolHealth: createMockCoachPoolHealth() }), repository);
   let stopping = false;
   process.once("SIGTERM", () => { stopping = true; });
   process.once("SIGINT", () => { stopping = true; });

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { MockCoachPoolHealth } from "./ai_mock_interview_coach_health";
 import type { AuthenticatedPrincipal } from "@/lib/server-auth-guard";
 import {
   buildCloudEvent,
@@ -46,6 +47,7 @@ export class AiMockInterviewCoachService {
       repository: MockCoachRepository;
       circuitBreaker?: TenantCircuitBreaker;
       rateLimiter?: TenantTokenBucketLimiter;
+      poolHealth?: MockCoachPoolHealth;
     },
   ) {
     this.circuitBreaker = deps.circuitBreaker ?? new TenantCircuitBreaker();
@@ -100,7 +102,8 @@ export class AiMockInterviewCoachService {
 
     const degraded =
       Boolean(input.simulateDegraded) ||
-      this.circuitBreaker.isOpen(principal.tenantId);
+      this.circuitBreaker.isOpen(principal.tenantId) ||
+      Boolean(await this.deps.poolHealth?.isDegraded());
     const fallbackReason = degraded
       ? "SES-2 deterministic state-machine fallback active"
       : undefined;
@@ -216,7 +219,8 @@ export class AiMockInterviewCoachService {
 
     const degraded =
       Boolean(input.simulateDegraded) ||
-      this.circuitBreaker.isOpen(principal.tenantId);
+      this.circuitBreaker.isOpen(principal.tenantId) ||
+      Boolean(await this.deps.poolHealth?.isDegraded());
     const nextPayload = advanceMockCoachPlan(
       existing.payload_json,
       input,

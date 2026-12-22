@@ -18,6 +18,7 @@ import {
   type MockCoachPayload,
 } from "../../../../../../core/ai/ai_mock_interview_coach_schema";
 import { AiMockInterviewCoachService } from "../../../../../../core/ai/ai_mock_interview_coach_service";
+import { createMockCoachPoolHealth } from "../../../../../../core/ai/ai_mock_interview_coach_health";
 import { SupabaseMockCoachJobs } from "../../../../../../core/ai/ai_mock_interview_coach_jobs";
 import { streamMockCoachCreation } from "../../../../../../core/ai/ai_mock_interview_coach_stream";
 
@@ -70,6 +71,7 @@ export function createMockCoachRouteHandlers(deps?: {
     repository,
     circuitBreaker: deps?.circuitBreaker,
     rateLimiter: deps?.rateLimiter,
+    poolHealth: deps?.repository ? undefined : createMockCoachPoolHealth(),
   });
 
   // Caller-supplied repositories retain the deterministic unit-test execution port;

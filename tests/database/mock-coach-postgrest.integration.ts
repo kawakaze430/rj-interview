@@ -32,6 +32,7 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
     app_metadata: { provider: "email", providers: ["email"] }, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" };
   let appOrigin = "";
   let authUserLookups = 0;
+  let poolHealthy = true;
   const proxy = createServer((incoming, outgoing) => {
     const path = incoming.url;
     // Only this loopback fixture recognizes its synthetic authenticated session token.
@@ -42,6 +43,10 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
     }
     if (incoming.method === "OPTIONS") {
       outgoing.writeHead(204).end();
+      return;
+    }
+    if (path === "/fixture-aural-pool-health" && incoming.method === "GET") {
+      outgoing.writeHead(poolHealthy ? 204 : 503).end();
       return;
     }
     if (path === "/auth/v1/user" && incoming.method === "GET") {
@@ -215,7 +220,7 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
     const serverEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1",
       NODE_OPTIONS: "--max-old-space-size=4096",
       NEXT_PUBLIC_SUPABASE_URL: origin, NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
-      GEMINI_API_KEY: "build-placeholder" };
+      GEMINI_API_KEY: "build-placeholder", AURAL_POOL_HEALTH_URL: origin + "/fixture-aural-pool-health" };
     // Compile against the same synthetic fixture URL used by the browser, then serve the production build.
     const build = spawn(process.execPath, ["node_modules/next/dist/bin/next", "build"], {
       env: serverEnv, stdio: "inherit",
@@ -287,6 +292,7 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
       assert.equal(persisted.actor_id, actorId);
       assert.equal(persisted.version, 4);
       assert.equal(persisted.payload_json.completed, true);
+      assert.equal(persisted.payload_json.degradedMode, false, "configured healthy pool uses normal path");
       assert.deepEqual(persisted.payload_json.checkpoints.slice(1).map(point => point.candidateTurn), answers);
       assert.equal(await repository.getTotalConsumedUnits(tenantId, "R04-F01"), 2);
       const cookies = (await context.cookies(appOrigin)).map(c => c.name + "=" + c.value).join("; ");
@@ -354,12 +360,15 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
           const loaded = await sample(32, 5_000);
           const saturated = await sample(64, 5_000);
 
+          // Turn the configured aggregate health fixture unavailable without simulating degradation in the request.
+          poolHealthy = false;
+          await delay(1100);
           const fallbackSamples: number[] = [];
           for (let n = 0; n < 5; n += 1) {
             const fallbackStarted = performance.now();
             const fallback = await fetch(endpointUrl, { method: "POST", signal: AbortSignal.timeout(10_000),
               headers: { ...headers, "idempotency-key": "fixture-fallback-acceptance-" + n },
-              body: JSON.stringify({ ...input, simulateDegraded: true, candidateName: "Fallback synthetic candidate " + n }) });
+              body: JSON.stringify({ ...input, simulateDegraded: false, candidateName: "Fallback synthetic candidate " + n }) });
             assert.equal(fallback.status, 201);
             const fallbackResult = await fallback.json();
             fallbackSamples.push(performance.now() - fallbackStarted);
@@ -375,7 +384,15 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
             light, loaded, saturated, fallbackSamples, fallbackMs, peakRssBytes, bestEligibleOps,
             targets: { p95Ms: 180, opsPerSecond: 500, fallbackMs: 500, maxRssBytes: 1_200_000_000 } };
           perfTest.diagnostic("R04-F01 acceptance metrics: " + JSON.stringify(metrics));
-          assert.equal(await repository.getTotalConsumedUnits(tenantId, "R04-F01"), 7);
+          poolHealthy = true;
+          await delay(1100);
+          const recovered = await fetch(endpointUrl, { method: "POST", signal: AbortSignal.timeout(10_000),
+            headers: { ...headers, "idempotency-key": "fixture-health-recovery" },
+            body: JSON.stringify({ ...input, candidateName: "Recovered synthetic candidate" }) });
+          assert.equal(recovered.status, 201);
+          const recovery = await recovered.json();
+          assert.equal(recovery.data.payload_json.degradedMode, false);
+          assert.equal(await repository.getTotalConsumedUnits(tenantId, "R04-F01"), 8);
           // Fail explicitly rather than declaring a performance target satisfied by a fixture pass.
           const unmet = [
             light.p95Ms >= 180 ? "control P95" : null,
