@@ -37,11 +37,11 @@ export function createPostgresTenantCircuitBreaker(scope: string) {
         result = await operation();
       } catch (cause) {
         // Do not mask upstream errors or replay a failure settlement after a network error.
-        try { await send(tenantId, "failure", grant.epoch); } catch { /* lease expires if recording failed */ }
+        try { await send(tenantId, "failure", grant.epoch); } catch { console.error("Tenant circuit settlement failed", { scope, outcome: "failure" }); }
         throw cause;
       }
       // A failed settlement must not invite retry of an already successful downstream operation.
-      try { await send(tenantId, "success", grant.epoch); } catch { /* lease expires if recording failed */ }
+      try { await send(tenantId, "success", grant.epoch); } catch { console.error("Tenant circuit settlement failed", { scope, outcome: "success" }); }
       return result;
     },
   };

@@ -1,6 +1,15 @@
 import crypto from "node:crypto";
 import { checkRateLimit } from "./api-rate-limit";
 
+import { TenantCircuitBreaker, TenantTokenBucketLimiter } from "../../core/shared/production_kernel";
+
+const admissionCircuit = TenantCircuitBreaker.shared("studio.admission");
+const workspaceBucket = TenantTokenBucketLimiter.shared("studio.api");
+
+export async function admitWorkspace(tenantId: string) {
+  return admissionCircuit.run(tenantId, () => workspaceBucket.consume(tenantId));
+}
+
 export type WorkspaceRole = "OWNER" | "ADMIN" | "MEMBER" | "VIEWER";
 
 export type CorePermission =
@@ -43,6 +52,7 @@ export interface MembershipRecord {
 }
 
 export interface AuthLookupPort {
+  admitWorkspace?: typeof admitWorkspace;
   findApiKey(rawKey: string, keySha256: string): Promise<ApiKeyRecord | null>;
   touchApiKeyLastUsed(rawKey: string): Promise<void>;
   findPrimaryMembership(userId: string): Promise<MembershipRecord | null>;
@@ -51,7 +61,7 @@ export interface AuthLookupPort {
 }
 
 function normalizeRole(role: string | null | undefined): WorkspaceRole {
-  const upper = (role ?? "MEMBER").toUpperCase();
+  const upper = (role ?? "VIEWER").toUpperCase();
   if (upper === "OWNER" || upper === "ADMIN" || upper === "MEMBER" || upper === "VIEWER") {
     return upper;
   }
@@ -90,14 +100,16 @@ export function noStoreJson(
 
 export function createSupabaseAuthLookup(): AuthLookupPort {
   return {
+    admitWorkspace,
     async findApiKey(rawKey: string, keySha256: string): Promise<ApiKeyRecord | null> {
       const { supabaseAdmin } = await import("@/lib/supabase/admin");
-      const { data: hashed } = await supabaseAdmin
+      const { data: hashed, error: hashError } = await supabaseAdmin
         .from("api_keys")
         .select("userId, isActive, expiresAt")
         .eq("key", keySha256)
         .maybeSingle();
 
+      if (hashError) throw new Error("API key lookup failed.");
       if (hashed) {
         return {
           userId: String(hashed.userId),
@@ -106,12 +118,13 @@ export function createSupabaseAuthLookup(): AuthLookupPort {
         };
       }
 
-      const { data: exact } = await supabaseAdmin
+      const { data: exact, error: exactError } = await supabaseAdmin
         .from("api_keys")
         .select("userId, isActive, expiresAt")
         .eq("key", rawKey)
         .maybeSingle();
 
+      if (exactError) throw new Error("API key lookup failed.");
       if (!exact) return null;
       return {
         userId: String(exact.userId),
@@ -124,15 +137,16 @@ export function createSupabaseAuthLookup(): AuthLookupPort {
       const { supabaseAdmin } = await import("@/lib/supabase/admin");
       const keySha256 = hashSecretSha256(rawKey);
       const nowIso = new Date().toISOString();
-      await supabaseAdmin
+      const { error } = await supabaseAdmin
         .from("api_keys")
         .update({ lastUsedAt: nowIso })
         .in("key", [keySha256, rawKey]);
+      if (error) throw new Error("API key usage update failed.");
     },
 
     async findPrimaryMembership(userId: string): Promise<MembershipRecord | null> {
       const { supabaseAdmin } = await import("@/lib/supabase/admin");
-      const { data } = await supabaseAdmin
+      const { data, error } = await supabaseAdmin
         .from("organization_members")
         .select("workspaceId, role")
         .eq("userId", userId)
@@ -140,6 +154,7 @@ export function createSupabaseAuthLookup(): AuthLookupPort {
         .limit(1)
         .maybeSingle();
 
+      if (error) throw new Error("Membership lookup failed.");
       if (!data?.workspaceId) return null;
       return {
         workspaceId: String(data.workspaceId),
@@ -177,6 +192,18 @@ export async function authenticateServerRequest(
   request: Request,
   options: AuthenticateOptions = {},
 ): Promise<AuthGuardResult> {
+  try {
+    return await authenticate(request, options);
+  } catch {
+    console.error("Workspace authentication or admission unavailable");
+    return { ok: false, response: noStoreJson(
+      { error: { code: "SERVICE_UNAVAILABLE", message: "Could not verify workspace access." } },
+      { status: 503, headers: { "Retry-After": "15" } },
+    ) };
+  }
+}
+
+async function authenticate(request: Request, options: AuthenticateOptions): Promise<AuthGuardResult> {
   const lookup = options.lookup ?? createSupabaseAuthLookup();
   const now = options.now ?? (() => new Date());
 
@@ -193,6 +220,14 @@ export async function authenticateServerRequest(
     : null;
   const suppliedApiKey = bearerKey ?? headerApiKey;
 
+  if ((authHeader !== null && xApiKeyHeader !== null) ||
+      (xApiKeyHeader !== null && !headerApiKey) ||
+      (authHeader !== null && !/^Bearer [^,\s]+$/.test(authHeader)) ||
+      (suppliedApiKey && !/^dlv_[^,\s]+$/.test(suppliedApiKey))) {
+    return { ok: false, response: noStoreJson(
+      { error: { code: "UNAUTHORIZED", message: "Invalid or ambiguous credentials." } }, { status: 401 },
+    ) };
+  }
   let actorId: string | null = null;
   let authMethod: "api_key" | "session" = "session";
 
@@ -211,7 +246,7 @@ export async function authenticateServerRequest(
       };
     }
 
-    if (keyRecord.expiresAt && new Date(keyRecord.expiresAt).getTime() <= now().getTime()) {
+    if (keyRecord.expiresAt !== null && !(Date.parse(keyRecord.expiresAt) > now().getTime())) {
       return {
         ok: false,
         response: noStoreJson(
@@ -234,10 +269,18 @@ export async function authenticateServerRequest(
       };
     }
 
-    lookup.touchApiKeyLastUsed(rawKey).catch(() => undefined);
+    lookup.touchApiKeyLastUsed(rawKey).catch(() => console.error("API key usage update failed"));
     actorId = keyRecord.userId;
     authMethod = "api_key";
   } else {
+    const origin = request.headers.get("origin");
+    const site = request.headers.get("sec-fetch-site");
+    if (!["GET", "HEAD", "OPTIONS"].includes(request.method) &&
+        ((origin !== null && origin !== new URL(request.url).origin) || site === "cross-site")) {
+      return { ok: false, response: noStoreJson(
+        { error: { code: "FORBIDDEN", message: "Cross-origin session mutation denied." } }, { status: 403 },
+      ) };
+    }
     const sessionUser = await lookup.getSessionUser();
     if (sessionUser?.id) {
       actorId = sessionUser.id;
@@ -293,6 +336,16 @@ export async function authenticateServerRequest(
         { status: 403 },
       ),
     };
+  }
+
+  if (lookup.admitWorkspace) {
+    const decision = await lookup.admitWorkspace(membership.workspaceId);
+    if (!decision.allowed) {
+      return { ok: false, response: noStoreJson(
+        { error: { code: "RATE_LIMITED", message: "Workspace rate limit exceeded." } },
+        { status: 429, headers: { "Retry-After": String(decision.retryAfterSeconds) } },
+      ) };
+    }
   }
 
   return {

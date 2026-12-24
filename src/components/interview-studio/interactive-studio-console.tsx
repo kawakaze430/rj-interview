@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -55,7 +55,7 @@ export const STUDIO_HUB_ROUTES = [
 const STATUS_FILTERS = ["ALL", "COMPLETED", "DEGRADED", "PENDING", "RUNNING", "FAILED"] as const;
 
 function extractRecords(json: Record<string, unknown>): StudioRecordSummary[] {
-  const candidates = [json.data, json.items, json.jobs, json.records];
+  const candidates = [json.data, json.items, json.jobs, json.records, json.sessions];
   for (const candidate of candidates) {
     if (Array.isArray(candidate)) {
       return candidate as StudioRecordSummary[];
@@ -96,6 +96,62 @@ function downloadBlob(filename: string, content: string, mimeType: string) {
   URL.revokeObjectURL(url);
 }
 
+type Activity = Pick<StudioRecordSummary, "id" | "status" | "version" | "updated_at">;
+
+function PersonalActivity({ feature }: { feature: string }) {
+  const [rows, setRows] = useState<Activity[] | null>(null);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const current = useRef<AbortController | null>(null);
+  useEffect(() => () => current.current?.abort(), []);
+  async function refresh() {
+    current.current?.abort();
+    const controller = new AbortController();
+    current.current = controller;
+    setBusy(true);
+    setRows(null);
+    setMessage("");
+    try {
+      const response = await fetch("/api/v2/rj_interview/studio-activity?feature=" + encodeURIComponent(feature), {
+        signal: controller.signal, cache: "no-store", credentials: "same-origin",
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(extractErrorMessage(data, response.status));
+      if (!Array.isArray(data.items)) throw new Error("Unexpected activity response.");
+      if (!controller.signal.aborted) setRows(data.items);
+    } catch (error) {
+      if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : "Activity unavailable.");
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  return (
+    <section aria-label="My activity" className="rounded-lg border bg-card p-4 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-medium">My activity · {feature}</h2>
+          <p className="text-xs text-muted-foreground">Your latest 50 records in this workspace. Only status and revision details are shown.</p>
+        </div>
+        <button type="button" className="rounded-md border px-3 py-2 hover:bg-muted" onClick={refresh} disabled={busy}>
+          {busy ? "Loading activity…" : "View my activity"}
+        </button>
+      </div>
+      <div aria-live="polite">
+        {message && <p className="mt-2 text-destructive">{message}</p>}
+        {rows?.length === 0 && <p className="mt-2">You have no activity for this feature yet.</p>}
+        {rows && <ul className="mt-2 max-h-64 divide-y overflow-auto">
+          {rows.map(row => (
+            <li key={row.id} className="flex flex-wrap justify-between gap-2 py-2">
+              <code className="break-all">{row.id}</code>
+              <span>{row.status} · v{row.version} · <time dateTime={row.updated_at}>{new Date(row.updated_at).toLocaleString()}</time></span>
+            </li>
+          ))}
+        </ul>}
+      </div>
+    </section>
+  );
+}
+
 export function InteractiveStudioConsole({
   title,
   subtitle,
@@ -121,6 +177,10 @@ export function InteractiveStudioConsole({
   const [statusMessage, setStatusMessage] = useState("");
   const [loading, setLoading] = useState(false);
 
+  const [available, setAvailable] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const activeLoad = useRef<AbortController | null>(null);
+  const retry = useRef<{ body: string; key: string } | null>(null);
   const feature = features[selectedIndex] ?? features[0];
 
   useEffect(() => {
@@ -131,6 +191,11 @@ export function InteractiveStudioConsole({
   }, [feature]);
 
   const loadRecords = useCallback(async () => {
+    activeLoad.current?.abort();
+    const controller = new AbortController();
+    activeLoad.current = controller;
+    setRecords([]);
+    setAvailable(false);
     setLoading(true);
     setStatusMessage("");
     try {
@@ -138,28 +203,46 @@ export function InteractiveStudioConsole({
       if (statusFilter !== "ALL") params.set("status", statusFilter);
       if (searchQuery.trim()) params.set("q", searchQuery.trim());
       const res = await fetch(`${feature.endpoint}?${params.toString()}`, {
+        signal: controller.signal,
         headers: buildAuthHeaders(apiKey),
         credentials: "include",
         cache: "no-store",
       });
       const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (controller.signal.aborted) return;
+      if (res.status === 404) {
+        setStatusMessage("This feature is not installed yet. You can still view your personal activity.");
+        return;
+      }
       if (!res.ok) {
         setStatusMessage(`Load failed: ${extractErrorMessage(json, res.status)}`);
         setRecords([]);
         return;
       }
+      if (![json.data, json.items, json.jobs, json.records, json.sessions].some(Array.isArray)) {
+        setStatusMessage("The feature returned an invalid record list.");
+        return;
+      }
+      setAvailable(true);
       const list = extractRecords(json);
       setRecords(list);
       setStatusMessage(`Loaded ${list.length} record${list.length === 1 ? "" : "s"} from ${feature.id}.`);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setStatusMessage(`Network error: ${err instanceof Error ? err.message : "unknown"}`);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [apiKey, feature.endpoint, feature.id, searchQuery, statusFilter]);
 
   useEffect(() => {
-    void loadRecords();
+    setRecords([]);
+    setAvailable(false);
+    const timer = setTimeout(() => void loadRecords(), 250);
+    return () => {
+      clearTimeout(timer);
+      activeLoad.current?.abort();
+    };
   }, [loadRecords]);
 
   const filteredRecords = useMemo(() => {
@@ -193,25 +276,27 @@ export function InteractiveStudioConsole({
       return;
     }
 
-    setLoading(true);
+    setWriting(true);
     setStatusMessage("");
     try {
+      const body = JSON.stringify(parsed);
+      if (retry.current?.body !== body) retry.current = { body, key: crypto.randomUUID() };
       const extraHeaders: Record<string, string> = {
         "Content-Type": "application/json",
-        "Idempotency-Key":
-          idempotencyKey.trim() || `${feature.id.toLowerCase()}-${Date.now()}`,
+        "Idempotency-Key": idempotencyKey.trim() || retry.current.key,
       };
       const res = await fetch(feature.endpoint, {
         method: "POST",
         headers: buildAuthHeaders(apiKey, extraHeaders),
         credentials: "include",
-        body: JSON.stringify(parsed),
+        body,
       });
       const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) {
         setStatusMessage(`Create failed: ${extractErrorMessage(json, res.status)}`);
         return;
       }
+      retry.current = null;
       setStatusMessage(
         res.status === 200
           ? `Idempotent replay returned existing ${feature.id} record (HTTP 200).`
@@ -221,12 +306,12 @@ export function InteractiveStudioConsole({
     } catch (err) {
       setStatusMessage(`Create error: ${err instanceof Error ? err.message : "unknown"}`);
     } finally {
-      setLoading(false);
+      setWriting(false);
     }
   };
 
   const handleUpdate = async (row: StudioRecordSummary) => {
-    setLoading(true);
+    setWriting(true);
     setStatusMessage("");
     try {
       const body = feature.patchBody
@@ -253,7 +338,7 @@ export function InteractiveStudioConsole({
     } catch (err) {
       setStatusMessage(`Update error: ${err instanceof Error ? err.message : "unknown"}`);
     } finally {
-      setLoading(false);
+      setWriting(false);
     }
   };
 
@@ -264,7 +349,7 @@ export function InteractiveStudioConsole({
     ) {
       return;
     }
-    setLoading(true);
+    setWriting(true);
     setStatusMessage("");
     try {
       const res = await fetch(`${feature.endpoint}?id=${encodeURIComponent(row.id)}`, {
@@ -282,7 +367,7 @@ export function InteractiveStudioConsole({
     } catch (err) {
       setStatusMessage(`Delete error: ${err instanceof Error ? err.message : "unknown"}`);
     } finally {
-      setLoading(false);
+      setWriting(false);
     }
   };
 
@@ -373,7 +458,16 @@ export function InteractiveStudioConsole({
           <button
             key={item.id}
             type="button"
-            onClick={() => setSelectedIndex(idx)}
+            disabled={writing}
+            onClick={() => {
+              if (idx === selectedIndex) return;
+              activeLoad.current?.abort();
+              retry.current = null;
+              setRecords([]);
+              setAvailable(false);
+              setIdempotencyKey("");
+              setSelectedIndex(idx);
+            }}
             className={`rounded-md border px-3 py-1.5 text-sm font-medium transition-colors ${
               idx === selectedIndex
                 ? "border-primary bg-primary text-primary-foreground"
@@ -384,6 +478,8 @@ export function InteractiveStudioConsole({
           </button>
         ))}
       </div>
+
+      {!apiKey.trim() && <PersonalActivity key={feature.id} feature={feature.id} />}
 
       <div className="grid gap-4 rounded-lg border bg-card p-4 md:grid-cols-2">
         <div className="space-y-3">
@@ -424,7 +520,15 @@ export function InteractiveStudioConsole({
               id="studio-api-key"
               type="password"
               value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
+              disabled={writing}
+              onChange={(e) => {
+                activeLoad.current?.abort();
+                retry.current = null;
+                setRecords([]);
+                setAvailable(false);
+                setIdempotencyKey("");
+                setApiKey(e.target.value);
+              }}
               placeholder="dlv_..."
               className="mt-1 w-full rounded-md border bg-background px-3 py-1.5 text-sm"
             />
@@ -471,15 +575,15 @@ export function InteractiveStudioConsole({
             <button
               type="button"
               onClick={handleCreate}
-              disabled={loading}
+              disabled={loading || writing || !available}
               className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             >
-              {loading ? "Working..." : `Submit ${feature.id}`}
+              {loading || writing ? "Working..." : `Submit ${feature.id}`}
             </button>
             <button
               type="button"
               onClick={loadRecords}
-              disabled={loading}
+              disabled={loading || writing}
               className="rounded-md border px-4 py-2 text-sm font-medium hover:bg-muted disabled:opacity-50"
             >
               Refresh
@@ -501,6 +605,7 @@ export function InteractiveStudioConsole({
               <button
                 key={status}
                 type="button"
+                disabled={writing}
                 onClick={() => setStatusFilter(status)}
                 className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${
                   statusFilter === status
@@ -514,6 +619,7 @@ export function InteractiveStudioConsole({
           </div>
           <input
             type="search"
+            disabled={writing}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Filter by ID, status, or payload..."
@@ -524,7 +630,7 @@ export function InteractiveStudioConsole({
         <div className="space-y-3">
           {filteredRecords.length === 0 ? (
             <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-              No matching {feature.id} records found. Edit the JSON payload above and click Submit to persist a record.
+              {loading ? "Loading records…" : available ? "No matching records. Change the filters or submit a new record." : "Record editing is unavailable."}
             </div>
           ) : (
             filteredRecords.map((row) => {
@@ -556,7 +662,7 @@ export function InteractiveStudioConsole({
                       <button
                         type="button"
                         onClick={() => handleUpdate(row)}
-                        disabled={loading}
+                        disabled={loading || writing || !available}
                         className="rounded border px-2.5 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50"
                       >
                         Patch (v{row.version})
@@ -564,7 +670,7 @@ export function InteractiveStudioConsole({
                       <button
                         type="button"
                         onClick={() => handleDelete(row)}
-                        disabled={loading}
+                        disabled={loading || writing || !available}
                         className="rounded border border-destructive/40 px-2.5 py-1 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
                       >
                         Delete

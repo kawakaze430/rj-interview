@@ -145,3 +145,54 @@ test("getValidatedSigningSecret fails closed when missing or short and returns s
   const valid = "a".repeat(32);
   assert.equal(getValidatedSigningSecret({ RJ_INTERVIEW_SIGNING_SECRET: valid }), valid);
 });
+
+test("ambiguous, malformed and expired credentials cannot fall back to a session", async () => {
+  const lookup = makeLookup({
+    async getSessionUser() { return { id: "session-user" }; },
+    async findApiKey() { return { userId: "key-user", isActive: true, expiresAt: "invalid" }; },
+    async findPrimaryMembership() { return { workspaceId: "w", role: "OWNER" }; },
+  });
+  const cases: Record<string, string>[] = [
+    { authorization: "Bearer dlv_one", "x-api-key": "dlv_two" },
+    { authorization: "Bearer dlv_one, Bearer dlv_two" },
+    { authorization: "Bearer dlv_one" }, { "x-api-key": "invalid" }, { authorization: "Basic invalid" },
+  ];
+  for (const headers of cases) {
+    const result = await authenticateServerRequest(new Request("https://app.test/", { headers }), { lookup });
+    assert.equal(result.ok, false);
+    assert.equal(result.response.status, 401);
+  }
+  const denied = await authenticateServerRequest(new Request("https://app.test/", {
+    method: "POST", headers: { origin: "https://other.test" },
+  }), { lookup });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.response.status, 403);
+});
+
+test("workspace admission follows RBAC, fails closed and returns bounded retry metadata", async () => {
+  const seen: string[] = [];
+  const lookup = makeLookup({
+    async getSessionUser() { return { id: "user" }; },
+    async findPrimaryMembership() { return { workspaceId: "real", role: "VIEWER" }; },
+    async admitWorkspace(id) {
+      seen.push(id);
+      return { allowed: false, retryAfterSeconds: 7, remaining: 0 };
+    },
+  });
+  const request = new Request("https://app.test/", { headers: { "x-tenant-id": "fake" } });
+  const denied = await authenticateServerRequest(request, { lookup, requiredPermission: "core:write" });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.response.status, 403);
+  assert.equal(seen.length, 0);
+  const limited = await authenticateServerRequest(request, { lookup });
+  assert.equal(limited.ok, false);
+  assert.equal(limited.response.status, 429);
+  assert.equal(limited.response.headers.get("retry-after"), "7");
+  assert.deepEqual(seen, ["real"]);
+  lookup.admitWorkspace = async () => { throw new Error("private diagnostic"); };
+  const unavailable = await authenticateServerRequest(request, { lookup });
+  assert.equal(unavailable.ok, false);
+  assert.equal(unavailable.response.status, 503);
+  assert.equal(unavailable.response.headers.get("cache-control"), "no-store");
+  assert.doesNotMatch(await unavailable.response.text(), /private diagnostic/);
+});

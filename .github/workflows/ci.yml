@@ -84,12 +84,18 @@ jobs:
           # Report npm's lockfile proposal without applying a forced upgrade.
           rc=0
           npm audit fix --package-lock-only --ignore-scripts || rc=$?
+          if [ "$rc" != 0 ]; then
+            # Show the lockfile impact of the audited parser upgrades for review.
+            # Changes are confined to this disposable runner. An audit failure stays red.
+            npm pkg set 'dependencies.parse5=8.1.1' 'overrides.postcss-selector-parser=7.1.8'
+            npm install --package-lock-only --ignore-scripts --no-audit
+          fi
           git diff -- package.json package-lock.json
           exit "$rc"
 
   database-contracts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v7
       - name: Test core persistence contracts on PostgreSQL
@@ -206,3 +212,28 @@ jobs:
             sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 rj_foundation_ci < supabase/migrations/202612240001_core_state_access.sql
           done
           sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci < tests/database/core-state-access.sql
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Exercise the repository, signed JWTs and production Studio against PostgREST
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CORE_FIXTURE_JWT_SECRET="$(openssl rand -hex 32)"
+          gateway="$(openssl rand -hex 24)"
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci <<SQL
+          CREATE ROLE core_gateway LOGIN NOINHERIT PASSWORD '$gateway';
+          GRANT anon, authenticated, service_role TO core_gateway;
+          SQL
+          docker run --detach --rm --name core-postgrest --network host \
+            -e PGRST_DB_URI="postgres://core_gateway:$gateway@127.0.0.1:5432/rj_foundation_ci" \
+            -e PGRST_DB_SCHEMAS=public -e PGRST_DB_ANON_ROLE=anon \
+            -e PGRST_JWT_SECRET="$CORE_FIXTURE_JWT_SECRET" \
+            -e PGRST_SERVER_HOST=127.0.0.1 -e PGRST_SERVER_PORT=3311 \
+            postgrest/postgrest:v12.2.12
+          trap 'docker stop core-postgrest' EXIT
+          curl --fail --silent --show-error --retry-connrefused --retry 12 --retry-delay 1 -o /dev/null http://127.0.0.1:3311/
+          node --import tsx --test tests/database/core-postgrest.integration.ts
