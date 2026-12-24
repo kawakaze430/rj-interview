@@ -206,6 +206,23 @@ jobs:
             sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 rj_foundation_ci < supabase/migrations/202612240001_core_state_access.sql
           done
           sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci < tests/database/core-state-access.sql
+      - name: Validate ownership and workspace deletion for all state formats
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pass in 1 2; do
+            sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 rj_foundation_ci < supabase/migrations/202612240002_core_workspace_keys.sql
+          done
+          # Explicit owners for the historical text-key search fixtures.
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci <<'SQL'
+          INSERT INTO public.rj_interview_workspace_keys (tenant_key, workspace_id) VALUES
+            ('workspace:alpha', '00000000-0000-0000-0000-000000000101'),
+            ('workspace:beta', '00000000-0000-0000-0000-000000000102');
+          SQL
+          for pass in 1 2; do
+            sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 rj_foundation_ci < supabase/migrations/202612240003_core_workspace_cascade.sql
+          done
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci < tests/database/core-workspace-cascade.sql
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .node-version

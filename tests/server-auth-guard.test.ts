@@ -196,3 +196,20 @@ test("workspace admission follows RBAC, fails closed and returns bounded retry m
   assert.equal(unavailable.response.headers.get("cache-control"), "no-store");
   assert.doesNotMatch(await unavailable.response.text(), /private diagnostic/);
 });
+
+test("an explicit mobile bearer cannot fall through to a different cookie principal", async () => {
+  const lookup = makeLookup({
+    async getSessionUser() { return { id: "browser" }; },
+    async getBearerUser(token) { return token === "mobile-token" ? { id: "mobile" } : null; },
+    async findPrimaryMembership() { return { workspaceId: "workspace", role: "MEMBER" }; },
+  });
+  const call = (token: string) => authenticateServerRequest(
+    new Request("https://app.test/", { headers: { authorization: "Bearer " + token } }), { lookup },
+  );
+  const bad = await call("invalid-token");
+  assert.equal(bad.ok, false);
+  assert.equal(bad.response.status, 401);
+  const valid = await call("mobile-token");
+  assert.equal(valid.ok, true);
+  assert.equal(valid.principal.actorId, "mobile");
+});

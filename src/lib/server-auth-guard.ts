@@ -56,6 +56,7 @@ export interface AuthLookupPort {
   findApiKey(rawKey: string, keySha256: string): Promise<ApiKeyRecord | null>;
   touchApiKeyLastUsed(rawKey: string): Promise<void>;
   findPrimaryMembership(userId: string): Promise<MembershipRecord | null>;
+  getBearerUser?(token: string): Promise<{ id: string } | null>;
   getSessionUser(): Promise<{ id: string } | null>;
   checkApiKeyRateLimit(keyFingerprint: string): Response | null;
 }
@@ -160,6 +161,13 @@ export function createSupabaseAuthLookup(): AuthLookupPort {
         workspaceId: String(data.workspaceId),
         role: normalizeRole(typeof data.role === "string" ? data.role : undefined),
       };
+    },
+
+    async getBearerUser(token: string) {
+      const { supabaseAdmin } = await import("@/lib/supabase/admin");
+      const { data, error } = await supabaseAdmin.auth.getUser(token);
+      if (error || !data.user?.id) return null;
+      return { id: data.user.id };
     },
 
     async getSessionUser(): Promise<{ id: string } | null> {
@@ -281,7 +289,10 @@ async function authenticate(request: Request, options: AuthenticateOptions): Pro
         { error: { code: "FORBIDDEN", message: "Cross-origin session mutation denied." } }, { status: 403 },
       ) };
     }
-    const sessionUser = await lookup.getSessionUser();
+    // Explicit mobile credentials must never silently authenticate as the browser user.
+    const sessionUser = authHeader
+      ? await lookup.getBearerUser?.(authHeader.slice(7))
+      : await lookup.getSessionUser();
     if (sessionUser?.id) {
       actorId = sessionUser.id;
       authMethod = "session";
