@@ -41,7 +41,7 @@ jobs:
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             node scripts/ci/verify-pr-evidence.mjs --base "origin/${{ github.base_ref }}"
           else
-            node scripts/ci/verify-pr-evidence.mjs --base "HEAD~1" || true
+            node scripts/ci/verify-pr-evidence.mjs --base "HEAD~1"
           fi
 
   verification-gate:
@@ -75,7 +75,7 @@ jobs:
         run: npm ci
 
       - name: Lint (0 errors, 0 warnings)
-        run: npm run lint
+        run: npm run lint -- --max-warnings=0
 
       - name: Type check (strict)
         run: npx tsc --noEmit

@@ -102,9 +102,11 @@ jobs:
           CREATE ROLE authenticated NOLOGIN;
           CREATE ROLE service_role NOLOGIN BYPASSRLS;
           CREATE TABLE public.organizations (id uuid PRIMARY KEY);
-          CREATE TABLE public.organization_members ("workspaceId" uuid, "userId" uuid);
+          CREATE TABLE public.organization_members ("workspaceId" uuid, "userId" uuid, role text);
           CREATE SCHEMA auth;
-          CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS 'SELECT NULL::uuid';
+          CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
+            SELECT (nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub')::uuid;
+          $$;
           SQL
           cat supabase/migrations/202612180001_batch1_r04_f01_f05.sql \
               supabase/migrations/202612180002_batch2_r04_f06_f10.sql \
@@ -195,3 +197,12 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid"; done
           test "$(grep -hxc t "$out"/* | awk '{s+=$1} END{print s}')" = 1
           test "$(grep -hxc f "$out"/* | awk '{s+=$1} END{print s}')" = 5
+
+      - name: Verify authenticated reads, atomic writes and upgrades across all 80 tables
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pass in 1 2; do
+            sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 rj_foundation_ci < supabase/migrations/202612240001_core_state_access.sql
+          done
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci < tests/database/core-state-access.sql
