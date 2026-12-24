@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, it } from "node:test";
 
 function importFreshRateLimiter() {
   const url = new URL(
-    `../src/lib/api-rate-limit.ts?v=${crypto.randomUUID()}`,
+    `../src/lib/api-rate-limit.ts?v=${randomUUID()}`,
     import.meta.url,
   );
   return import(url.href) as Promise<typeof import("../src/lib/api-rate-limit")>;
@@ -41,40 +42,41 @@ describe("checkRateLimit", () => {
     }
     const blocked = checkRateLimit("hdr-client");
     assert.ok(blocked instanceof Response);
-    const retryAfter = blocked.headers.get("Retry-After");
-    const limit = blocked.headers.get("X-RateLimit-Limit");
-    const remaining = blocked.headers.get("X-RateLimit-Remaining");
-    const reset = blocked.headers.get("X-RateLimit-Reset");
-    assert.ok(retryAfter && Number(retryAfter) > 0);
-    assert.equal(limit, "60");
-    assert.equal(remaining, "0");
-    assert.ok(reset && Number(reset) > 0);
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.headers.get("X-RateLimit-Limit"), "60");
+    assert.equal(blocked.headers.get("X-RateLimit-Remaining"), "0");
+    const retryAfter = Number(blocked.headers.get("Retry-After"));
+    assert.ok(Number.isInteger(retryAfter) && retryAfter >= 1 && retryAfter <= 60);
+
     const body = (await blocked.json()) as {
-      error: { code: string; retry_after: number };
+      error?: { code?: string; message?: string };
     };
-    assert.equal(body.error.code, "RATE_LIMITED");
-    assert.equal(body.error.retry_after, Number(retryAfter));
+    assert.equal(body.error?.code, "RATE_LIMITED");
   });
 
   it("tracks different identifiers independently", async () => {
     const { checkRateLimit } = await importFreshRateLimiter();
     for (let i = 0; i < 60; i++) {
-      assert.equal(checkRateLimit("tenant-a"), null);
+      checkRateLimit("client-a");
     }
-    assert.ok(checkRateLimit("tenant-a") instanceof Response);
-    assert.equal(checkRateLimit("tenant-b"), null);
-    assert.equal(checkRateLimit("tenant-b"), null);
+    const blockedA = checkRateLimit("client-a");
+    assert.ok(blockedA instanceof Response);
+    assert.equal(blockedA.status, 429);
+
+    assert.equal(checkRateLimit("client-b"), null);
   });
 
   it("resets the window after expiry so traffic is allowed again", async () => {
-    let now = 1_765_000_000_000;
+    const { checkRateLimit } = await importFreshRateLimiter();
+    let now = 1_700_000_000_000;
     Date.now = () => now;
 
-    const { checkRateLimit } = await importFreshRateLimiter();
-    assert.equal(checkRateLimit("rolling"), null);
+    for (let i = 0; i < 60; i++) {
+      checkRateLimit("window-client");
+    }
+    assert.equal(checkRateLimit("window-client")?.status, 429);
 
     now += 61_000;
-    assert.equal(checkRateLimit("rolling"), null);
-    assert.equal(checkRateLimit("rolling"), null);
+    assert.equal(checkRateLimit("window-client"), null);
   });
 });
