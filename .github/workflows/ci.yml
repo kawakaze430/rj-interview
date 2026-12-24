@@ -19,9 +19,9 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .node-version
           cache: npm
@@ -84,12 +84,6 @@ jobs:
           # Report npm's lockfile proposal without applying a forced upgrade.
           rc=0
           npm audit fix --package-lock-only --ignore-scripts || rc=$?
-          if [ "$rc" != 0 ]; then
-            # Show the lockfile impact of the audited parser upgrades for review.
-            # Changes are confined to this disposable runner. An audit failure stays red.
-            npm pkg set 'dependencies.parse5=8.1.1' 'overrides.postcss-selector-parser=7.1.8'
-            npm install --package-lock-only --ignore-scripts --no-audit
-          fi
           git diff -- package.json package-lock.json
           exit "$rc"
 
@@ -97,7 +91,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Test core persistence contracts on PostgreSQL
         shell: bash
         run: |
@@ -212,7 +206,7 @@ jobs:
             sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 rj_foundation_ci < supabase/migrations/202612240001_core_state_access.sql
           done
           sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci < tests/database/core-state-access.sql
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .node-version
           cache: npm

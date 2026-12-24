@@ -21,3 +21,7 @@ test("falls back to role and body and handles malformed HTML", () => {
   assert.equal(htmlToText("<noscript>Hidden</noscript><p>Body"), "Body");
   assert.equal(htmlToText("<svg><text>Drawing</text></svg><iframe>Frame</iframe>"), "");
 });
+
+test("keeps supplementary Unicode and adjacent entities in document order", () => {
+  assert.equal(htmlToText("<main>設計 &#x1F4AC; <b>नमस्ते</b> &amp; café</main>"), "設計 💬 नमस्ते & café");
+});
