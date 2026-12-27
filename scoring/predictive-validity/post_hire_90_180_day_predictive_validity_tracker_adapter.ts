@@ -1,5 +1,5 @@
 import { check, requireAdmin, type Actor } from "../../core/review/access";
-import { computeSha256Hex } from "../../core/shared/production_kernel";
+import { computeSha256Hex, computeHmacSha256Hex, timingSafeEqualHex, DomainError } from "../../core/shared/production_kernel";
 import type { Setup, Edit, Study, CohortSample } from "./post_hire_90_180_day_predictive_validity_tracker_schema";
 
 /**
@@ -219,6 +219,15 @@ export function freeze(input: Setup, a: Actor): Study {
     { score: i.score, ...(i.questions ? { questions: i.questions } : {}), rating: null, censored: false };
   return { ...meta, rows, version: 0 };
 }
+export function authenticateFeed(input: Extract<Edit,{action:"r03"}>, a: Actor,
+  key = process.env.RJ_R03_OUTCOMES_SECRET?.trim(), now = Date.now()) {
+  const { signature, ...event } = input;
+  if (!key || key.length < 32) throw new DomainError("R03_CONFIG","Outcome intake unavailable.",503);
+  const expected = computeHmacSha256Hex({ purpose:"r03.outcomes.v1", workspace:a.tenantId, event },key);
+  if (Math.abs(now-event.sentAt)>300000 || !timingSafeEqualHex(signature,expected)) {
+    throw new DomainError("R03_SIGNATURE","Unverified HRIS event.",403);
+  }
+}
 export function ingest(v: Study, input: Edit, a: Actor): Study {
   requireAdmin(a);
   const rows = { ...v.rows };
@@ -228,6 +237,7 @@ export function ingest(v: Study, input: Edit, a: Actor): Study {
     return { ...v, rows };
   }
   if (input.action === "r03") {
+    authenticateFeed(input,a);
     check(input.cohort === v.cohort && input.horizonDays === v.horizonDays, "Wrong HRIS cohort or window.");
   }
   check(input.rubricVersion === v.rubricVersion && input.version > v.version, "Stale or mismatched outcome revision.");

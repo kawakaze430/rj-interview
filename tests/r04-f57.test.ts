@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
+import { computeHmacSha256Hex } from "../core/shared/production_kernel";
 import { actor } from "./review-actors";
 import { computePredictiveValidityStats, freeze, ingest, summary } from "../scoring/predictive-validity/post_hire_90_180_day_predictive_validity_tracker_adapter";
 import { create } from "../scoring/predictive-validity/post_hire_90_180_day_predictive_validity_tracker_schema";
@@ -44,7 +45,11 @@ test("F57 abstains for either constant decimal column without hiding small real 
   }
 });
 
-test("F57 R03 disallows wrong windows, suppresses rare questions and recommends only supported reviews", async () => {
+test("F57 R03 disallows wrong windows, suppresses rare questions and recommends only supported reviews", async (t) => {
+  const saved = process.env.RJ_R03_OUTCOMES_SECRET;
+  const secret = randomUUID();
+  process.env.RJ_R03_OUTCOMES_SECRET = secret;
+  t.after(() => { if (saved === undefined) delete process.env.RJ_R03_OUTCOMES_SECRET; else process.env.RJ_R03_OUTCOMES_SECRET=saved; });
   const { patch } = await import("../scoring/predictive-validity/post_hire_90_180_day_predictive_validity_tracker_schema");
   const admin = actor(201,"ADMIN"), q = randomUUID(), rare = randomUUID();
   for (const horizonDays of [90,180]) {
@@ -54,9 +59,11 @@ test("F57 R03 disallows wrong windows, suppresses rare questions and recommends 
       questions: [{ questionId: q, score: i%2 }, ...(i<49 ? [{questionId: rare, score:i}] : [])],
     }));
     const v = freeze(create.parse({cohort,rubricVersion,dimension:"API",horizonDays,interviews}),admin);
-    const feed = { action: "r03", cohort, rubricVersion, version: 1, horizonDays, id: randomUUID(), expectedVersion: 1,
+    const event = { sentAt:Date.now(), action: "r03", cohort, rubricVersion, version: 1, horizonDays, id: randomUUID(), expectedVersion: 1,
       outcomes: interviews.map((r,i) => ({ token:r.token, consent:true, day:horizonDays, rating:1+Math.floor(i/20) })) };
+    const feed = { ...event, signature:computeHmacSha256Hex({ purpose:"r03.outcomes.v1",workspace:admin.tenantId,event },secret) };
     assert.throws(() => ingest(v,patch.parse({...feed,cohort:randomUUID()}),admin));
+    assert.throws(() => ingest(v,patch.parse(feed),{...admin,tenantId:randomUUID()}));
     assert.throws(() => ingest(v,patch.parse({...feed,horizonDays:270-horizonDays}),admin));
     const study = ingest(v,patch.parse(feed),admin);
     const report = summary(study,admin);

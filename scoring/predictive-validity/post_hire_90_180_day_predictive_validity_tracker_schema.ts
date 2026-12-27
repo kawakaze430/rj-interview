@@ -14,7 +14,8 @@ export const create = z.strictObject({
   interviews: z.array(interview).min(1).max(1000).refine(rows => new Set(rows.map(r => r.token)).size === rows.length),
 });
 const feed = z.strictObject({
-  ...revision, action: z.literal("r03"), cohort: uid, rubricVersion: uid,
+  ...revision, action: z.literal("r03"), sentAt: z.number().int().positive(),
+  signature: z.string().regex(/^[a-f0-9]{64}$/), cohort: uid, rubricVersion: uid,
   horizonDays: z.union([z.literal(90), z.literal(180)]),
   version: z.number().int().positive(),
   outcomes: z.array(outcome).min(1).max(1000).refine(xs => new Set(xs.map(x => x.token)).size === xs.length),
