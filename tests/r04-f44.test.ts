@@ -38,3 +38,19 @@ test("F44 a caller cannot drop four rounds or move the sealed cutoff", () => {
     submissions: { ...r.submissions, [extra]:r.submissions[panel[0]] } });
   assert.equal(freeze(setup,changed,plan,Date.UTC(2027,0)).voters.length,3);
 });
+
+test("F44 summary cites all rounds, withholds reviewer evidence and degrades on partial sources", async () => {
+  const { synthesize } = await import("../scoring/calibration-consensus/synthesis");
+  const room = freeze(setup,rounds,plan,Date.UTC(2027,0));
+  const summarize = (sources: number[]) => synthesize(room,actor(201).tenantId,async (_,request) => {
+    const body = String(request?.body);
+    if (body.includes("clip:") || body.includes(panel[0]) || body.includes(setup.roundIds[0]))
+      throw new Error("Private evidence transmitted");
+    return Response.json({summary:"Consistent ratings",sources});
+  },"https://example.test/summary",randomUUID(), { run: async (tenant,operation) => {
+    assert.equal(tenant,actor(201).tenantId);
+    return operation();
+  }});
+  assert.equal((await summarize([1,2,3,4,5])).source,"R38");
+  assert.equal((await summarize([1,2])).source,"LOCAL");
+});

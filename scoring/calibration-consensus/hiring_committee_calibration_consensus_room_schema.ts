@@ -17,6 +17,7 @@ export type Vote = z.output<typeof patch>;
 export type Round = LockedLoop & { id: string; version: number; checksum: string };
 type Entry = Pick<Vote,"vote" | "reason"> & { by: string; previous: string; at: string; digest: string };
 export interface Room {
+  synthesis?: import("./synthesis").Synthesis;
   candidateSessionId: string;
   cutoff: string;
   rounds: Round[];

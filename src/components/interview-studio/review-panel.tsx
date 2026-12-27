@@ -174,6 +174,9 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
             <td><meter max={c.max} value={c.bar} /> {c.bar}</td>
           </tr>)}</tbody>
         </table>}
+        {config.committee && typeof row.payload_json.synthesis === "object" && row.payload_json.synthesis !== null &&
+          "summary" in row.payload_json.synthesis && typeof row.payload_json.synthesis.summary === "string" &&
+          <p aria-live="polite">{row.payload_json.synthesis.summary}</p>}
         {config.committee && Array.isArray(row.payload_json.rounds) &&
           <CommitteeEvidence rounds={row.payload_json.rounds} endpoint={endpoint} workspace={workspace} room={row.id} />}
         <pre className="my-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-3 text-xs">

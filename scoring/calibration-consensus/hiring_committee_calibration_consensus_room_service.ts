@@ -3,6 +3,7 @@ import type { Workflow } from "../../core/review/workflow";
 import { computeSha256Hex } from "../../core/shared/production_kernel";
 import type { LockedLoop } from "../blind-score-lock/blind_pre_debrief_score_lock_schema";
 import { create, patch, type Setup, type Vote, type Room } from "./hiring_committee_calibration_consensus_room_schema";
+import { synthesize } from "./synthesis";
 import { cast, freeze, packet } from "./hiring_committee_calibration_consensus_room_adapter";
 
 export const workflow: Workflow<Setup,Vote,Room> = {
@@ -23,7 +24,8 @@ export const workflow: Workflow<Setup,Vote,Room> = {
       const [row] = await readRows<LockedLoop>(table, actor, { id, limit: 1 });
       return { ...row.payload_json.value, id, version: row.version, checksum: row.audit_checksum };
     })));
-    return freeze(input, rounds, plan);
+    const room = freeze(input, rounds, plan);
+    return { ...room, synthesis: await synthesize(room, actor.tenantId) };
   },
   describe: (v, owner) => ({
     label: v.candidateSessionId, key: computeSha256Hex(v.candidateSessionId), readers: [owner, ...v.voters],
