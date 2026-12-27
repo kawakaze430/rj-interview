@@ -131,20 +131,21 @@ function computeAverageRanks(values: number[]): number[] {
 function computePearsonCorrelation(xs: number[], ys: number[]): { r: number; denom: number } {
   const n = xs.length;
   if (n === 0 || n !== ys.length) return { r: 0, denom: 0 };
-  const meanX = xs.reduce((sum, v) => sum + v, 0) / n;
-  const meanY = ys.reduce((sum, v) => sum + v, 0) / n;
-  let covXY = 0;
-  let varX = 0;
-  let varY = 0;
-  for (let i = 0; i < n; i += 1) {
-    const dx = (xs[i] ?? 0) - meanX;
-    const dy = (ys[i] ?? 0) - meanY;
-    covXY += dx * dy;
-    varX += dx * dx;
-    varY += dy * dy;
-  }
-  const denom = Math.sqrt(varX * varY);
-  const r = denom === 0 ? 0 : Math.max(-1, Math.min(1, covXY / denom));
+  // Translate before averaging. A sum of the same decimal can round away
+  // from its true mean and manufacture a perfect correlation.
+  const center = (values: number[]) => {
+    const deltas = values.map(value => value - values[0]);
+    const scale = deltas.reduce((maximum, value) => Math.max(maximum, Math.abs(value)), 0);
+    if (!scale) return null;
+    const scaled = deltas.map(value => value / scale);
+    const mean = scaled.reduce((a,b) => a+b, 0) / n;
+    return scaled.map(value => value - mean);
+  };
+  const x = center(xs), y = center(ys);
+  if (!x || !y) return { r: 0, denom: 0 };
+  const inner = (a: number[], b: number[]) => a.reduce((sum, value, i) => sum + value*b[i], 0);
+  const denom = Math.sqrt(inner(x,x)*inner(y,y));
+  const r = denom === 0 ? 0 : Math.max(-1, Math.min(1, inner(x,y)/denom));
   return { r, denom };
 }
 
@@ -215,7 +216,7 @@ export function freeze(input: Setup, a: Actor): Study {
   const { interviews, ...meta } = input;
   const rows: Study["rows"] = {};
   for (const i of interviews) rows[computeSha256Hex([a.tenantId,input.cohort,i.token])] =
-    { score: i.score, rating: null, censored: false };
+    { score: i.score, ...(i.questions ? { questions: i.questions } : {}), rating: null, censored: false };
   return { ...meta, rows, version: 0 };
 }
 export function ingest(v: Study, input: Edit, a: Actor): Study {
@@ -225,6 +226,9 @@ export function ingest(v: Study, input: Edit, a: Actor): Study {
   if (input.action === "withdraw") {
     delete rows[key(input.token)];
     return { ...v, rows };
+  }
+  if (input.action === "r03") {
+    check(input.cohort === v.cohort && input.horizonDays === v.horizonDays, "Wrong HRIS cohort or window.");
   }
   check(input.rubricVersion === v.rubricVersion && input.version > v.version, "Stale or mismatched outcome revision.");
   for (const outcome of input.outcomes) {
@@ -243,6 +247,21 @@ export function summary(v: Study, a: Actor) {
   const result = computePredictiveValidityStats(pairs);
   const meta = { horizon: v.horizonDays, sourceRevision: v.version, rubricVersion: v.rubricVersion };
   if (!result) return { ...meta, suppressed: true };
-  return { ...meta, suppressed: false, methodology: "Pearson 95% Fisher interval and two-sided t test, Spearman midranks",
+  const groups = new Map<string, CohortSample[]>();
+  for (const row of all) {
+    if (row.rating === null) continue;
+    for (const q of row.questions ?? []) {
+      const samples = groups.get(q.questionId) ?? [];
+      samples.push({ interviewScore: q.score, hrisPerformanceRating: row.rating });
+      groups.set(q.questionId, samples);
+    }
+  }
+  // Apply the same disclosure and uncertainty rules to each question.
+  const questions = Array.from(groups).flatMap(([questionId, samples]) => {
+    const stats = computePredictiveValidityStats(samples);
+    return stats ? [{ questionId, stats, recommendation: stats.reviewWeakSignal
+      ? "REVIEW_FOR_PRUNING" : "NO_RECOMMENDATION" }] : [];
+  });
+  return { ...meta, suppressed: false, questions, dimension: v.dimension, methodology: "Pearson 95% Fisher interval and two-sided t test, Spearman midranks",
     missingOrCensored: all.length - pairs.length, result };
 }

@@ -8,8 +8,9 @@ export const scenario: Scenario = {
   feature: 57, page: "outcomes", endpoint: "post-hire-90-180-day-predictive-validity-tracker", create,
   different: { ...create, horizonDays: 180 },
   async exercise(call,id) {
-    const body = { id, expectedVersion: 1, version: 1, action: "join", rubricVersion: create.rubricVersion,
+    const body = { id, expectedVersion: 1, version: 1, action: "r03", cohort: create.cohort, horizonDays: 90, rubricVersion: create.rubricVersion,
       outcomes: interviews.map(i => ({ token: i.token, rating: Math.floor(i.score/10)+1, day: 90, consent: true })) };
+    await call(201,"PATCH",409,{ ...body,horizonDays:180 });
     const result = await call(201,"PATCH",200,body);
     assert.equal(result.payload_json.suppressed,false);
     assert.ok(!JSON.stringify(result).includes(interviews[0].token));

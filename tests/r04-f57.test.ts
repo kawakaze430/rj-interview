@@ -32,3 +32,37 @@ test("F57 frozen consent, horizon censoring, withdrawal and stale imports", () =
   assert.deepEqual(removed.rows,{});
   assert.throws(() => ingest(removed,{ ...change, version: 3 },a));
 });
+
+test("F57 abstains for either constant decimal column without hiding small real differences", () => {
+  for (const [x,y] of [[73.1,3.1],[72.1,2.2],[80,3]]) {
+    const rows = sample.map(() => ({ interviewScore: x, hrisPerformanceRating: y }));
+    assert.equal(computePredictiveValidityStats(rows), null);
+    assert.equal(computePredictiveValidityStats(rows.map((r,i) => ({ ...r, interviewScore: i }))), null);
+    assert.equal(computePredictiveValidityStats(rows.map((r,i) => ({ ...r, hrisPerformanceRating: 1+i%5 }))), null);
+    const small = rows.map((r,i) => ({ interviewScore: r.interviewScore + i*1e-9, hrisPerformanceRating: 1+i/20 }));
+    assert.equal(computePredictiveValidityStats(small)?.statisticallySignificant,true);
+  }
+});
+
+test("F57 R03 disallows wrong windows, suppresses rare questions and recommends only supported reviews", async () => {
+  const { patch } = await import("../scoring/predictive-validity/post_hire_90_180_day_predictive_validity_tracker_schema");
+  const admin = actor(201,"ADMIN"), q = randomUUID(), rare = randomUUID();
+  for (const horizonDays of [90,180]) {
+    const cohort = randomUUID(), rubricVersion = randomUUID();
+    const interviews = Array.from({length:100},(_,i) => ({
+      token: i.toString(16).padStart(64,"0"), consent: true, score: i,
+      questions: [{ questionId: q, score: i%2 }, ...(i<49 ? [{questionId: rare, score:i}] : [])],
+    }));
+    const v = freeze(create.parse({cohort,rubricVersion,dimension:"API",horizonDays,interviews}),admin);
+    const feed = { action: "r03", cohort, rubricVersion, version: 1, horizonDays, id: randomUUID(), expectedVersion: 1,
+      outcomes: interviews.map((r,i) => ({ token:r.token, consent:true, day:horizonDays, rating:1+Math.floor(i/20) })) };
+    assert.throws(() => ingest(v,patch.parse({...feed,cohort:randomUUID()}),admin));
+    assert.throws(() => ingest(v,patch.parse({...feed,horizonDays:270-horizonDays}),admin));
+    const study = ingest(v,patch.parse(feed),admin);
+    const report = summary(study,admin);
+    assert.equal(report.result?.statisticallySignificant,true);
+    assert.deepEqual(report.questions?.map(r => [r.questionId,r.recommendation]),[[q,"REVIEW_FOR_PRUNING"]]);
+    assert.throws(() => ingest(study,patch.parse(feed),admin));
+    assert.ok(!JSON.stringify(report).includes(interviews[0].token));
+  }
+});

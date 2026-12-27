@@ -38,7 +38,7 @@ const FEATURES: readonly StudioFeatureConfig[] = [
       fields: {
         cohort: { label: "Cohort UUID" }, rubricVersion: { label: "Rubric version UUID" }, dimension: { label: "Dimension code" },
         horizonDays: { label: "Follow-up day", choices: ["90","180"], type: "number" },
-        interviews: { label: "Frozen interviews", type: "json", hint: 'List objects with a 64-character hex token, score from 0 to 100 and consent set to true.' },
+        interviews: { label: "Frozen interviews", type: "json", hint: 'List objects with a 64-character hex token, score from 0 to 100 and consent set to true. Optionally include questions with questionId (UUID) and score (0–100). Review pruning suggestions with a human.' },
       },
       actions: [
         { label: "Import outcomes", action: "join", fields: {
