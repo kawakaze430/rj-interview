@@ -1,20 +1,6 @@
-import {
-  computeSha256Hex,
-  type CoreStateRepository,
-} from "../../core/shared/production_kernel";
-import { createSupabaseStateRepository } from "../../core/shared/supabase_state_repository";
-import {
-  PREDICTIVE_VALIDITY_TABLE_NAME,
-  PRUNE_R_THRESHOLD,
-  SIGNIFICANCE_ALPHA,
-  type CohortSample,
-  type CreatePredictiveValidityParsed,
-  type PredictiveValidityPayload,
-} from "./post_hire_90_180_day_predictive_validity_tracker_schema";
-
-export function createPredictiveValiditySupabaseRepository(): CoreStateRepository<PredictiveValidityPayload> {
-  return createSupabaseStateRepository<PredictiveValidityPayload>(PREDICTIVE_VALIDITY_TABLE_NAME);
-}
+import { check, requireAdmin, type Actor } from "../../core/review/access";
+import { computeSha256Hex } from "../../core/shared/production_kernel";
+import type { Setup, Edit, Study, CohortSample } from "./post_hire_90_180_day_predictive_validity_tracker_schema";
 
 /**
  * Lanczos approximation of the natural logarithm of the Gamma function (g = 7, n = 9).
@@ -117,7 +103,7 @@ function approximateTwoTailedPValue(tStatistic: number, degreesOfFreedom: number
   }
   const x = degreesOfFreedom / (degreesOfFreedom + tStatistic * tStatistic);
   const p = regularizedIncompleteBeta(x, degreesOfFreedom / 2, 0.5);
-  return Number(Math.max(0, Math.min(1, p)).toFixed(6));
+  return Math.max(0, Math.min(1, p));
 }
 
 function computeAverageRanks(values: number[]): number[] {
@@ -168,14 +154,16 @@ export interface PredictiveValidityStats {
   meanHrisRating: number;
   pearsonR: number;
   spearmanRho: number;
-  tStatistic: number;
+  tStatistic: number | null;
+  pearson95: [number,number];
   pValue: number;
   statisticallySignificant: boolean;
-  recommendPrune: boolean;
+  reviewWeakSignal: boolean;
 }
 
-export function computePredictiveValidityStats(samples: CohortSample[]): PredictiveValidityStats {
+export function computePredictiveValidityStats(samples: CohortSample[]): PredictiveValidityStats | null {
   const n = samples.length;
+  if (n < 50) return null;
   const interviewScores = samples.map((s) => s.interviewScore);
   const hrisRatings = samples.map((s) => s.hrisPerformanceRating);
   const meanX = interviewScores.reduce((sum, v) => sum + v, 0) / n;
@@ -186,14 +174,15 @@ export function computePredictiveValidityStats(samples: CohortSample[]): Predict
     computeAverageRanks(interviewScores),
     computeAverageRanks(hrisRatings),
   );
+  if (!denom) return null;
   const degreesOfFreedom = n - 2;
 
-  let tStat = 0;
+  let tStat: number | null = null;
   let pValue = 1;
   if (denom > 0 && degreesOfFreedom > 0) {
     const oneMinusR2 = 1 - rawR * rawR;
     if (oneMinusR2 <= 1e-12) {
-      tStat = rawR >= 0 ? 999 : -999;
+      // Perfect correlation has no finite t statistic.
       pValue = 0;
     } else {
       tStat = rawR * Math.sqrt(degreesOfFreedom / oneMinusR2);
@@ -203,7 +192,9 @@ export function computePredictiveValidityStats(samples: CohortSample[]): Predict
 
   const pearsonR = Number(rawR.toFixed(6));
   const spearmanRho = Number(rawSpearman.toFixed(6));
-  const tStatistic = Number(tStat.toFixed(6));
+  const tStatistic = tStat === null ? null : Number(tStat.toFixed(6));
+  const z = Math.atanh(rawR);
+  const margin = 1.95996398454 / Math.sqrt(n-3);
 
   return {
     sampleSize: n,
@@ -213,47 +204,45 @@ export function computePredictiveValidityStats(samples: CohortSample[]): Predict
     spearmanRho,
     tStatistic,
     pValue,
-    statisticallySignificant: pValue < SIGNIFICANCE_ALPHA,
-    recommendPrune: pearsonR < PRUNE_R_THRESHOLD,
+    pearson95: [Math.tanh(z-margin),Math.tanh(z+margin)],
+    statisticallySignificant: pValue < 0.05,
+    reviewWeakSignal: Math.abs(rawR) < 0.15 && Math.abs(Math.tanh(Math.abs(z)+margin)) < 0.3,
   };
 }
 
-export function buildPredictiveValidityPayload(
-  input: CreatePredictiveValidityParsed,
-  tenantId: string,
-  degradedMode: boolean,
-): PredictiveValidityPayload {
-  const stats = computePredictiveValidityStats(input.cohortSamples);
-  const trackerMode: PredictiveValidityPayload["trackerMode"] = degradedMode
-    ? "DESCRIPTIVE_ONLY_FALLBACK"
-    : "PEARSON_SIGNIFICANCE_ENGINE";
-
-  const validityDigestSha256 = computeSha256Hex({
-    tenantId,
-    rubricDimensionKey: input.rubricDimensionKey,
-    horizonDays: input.horizonDays,
-    trackerMode,
-    sampleSize: stats.sampleSize,
-    pearsonR: stats.pearsonR,
-    spearmanRho: stats.spearmanRho,
-    pValue: stats.pValue,
-  });
-
-  return {
-    rubricDimensionKey: input.rubricDimensionKey,
-    horizonDays: input.horizonDays,
-    trackerMode,
-    sampleSize: stats.sampleSize,
-    meanInterviewScore: stats.meanInterviewScore,
-    meanHrisRating: stats.meanHrisRating,
-    pearsonR: stats.pearsonR,
-    spearmanRho: stats.spearmanRho,
-    tStatistic: stats.tStatistic,
-    pValue: stats.pValue,
-    statisticallySignificant: stats.statisticallySignificant,
-    recommendPrune: stats.recommendPrune,
-    validityDigestSha256,
-    degradedMode,
-    reviewerNotes: null,
-  };
+export function freeze(input: Setup, a: Actor): Study {
+  requireAdmin(a);
+  const { interviews, ...meta } = input;
+  const rows: Study["rows"] = {};
+  for (const i of interviews) rows[computeSha256Hex([a.tenantId,input.cohort,i.token])] =
+    { score: i.score, rating: null, censored: false };
+  return { ...meta, rows, version: 0 };
+}
+export function ingest(v: Study, input: Edit, a: Actor): Study {
+  requireAdmin(a);
+  const rows = { ...v.rows };
+  const key = (token: string) => computeSha256Hex([a.tenantId, v.cohort, token]);
+  if (input.action === "withdraw") {
+    delete rows[key(input.token)];
+    return { ...v, rows };
+  }
+  check(input.rubricVersion === v.rubricVersion && input.version > v.version, "Stale or mismatched outcome revision.");
+  for (const outcome of input.outcomes) {
+    const id = key(outcome.token);
+    check(rows[id], "Only retained interviews can be joined.");
+    if (!outcome.consent) { delete rows[id]; continue; }
+    const censored = outcome.day !== v.horizonDays;
+    rows[id] = { ...rows[id], censored, rating: censored ? null : outcome.rating };
+  }
+  return { ...v, rows, version: input.version };
+}
+export function summary(v: Study, a: Actor) {
+  requireAdmin(a);
+  const all = Object.values(v.rows);
+  const pairs = all.flatMap(row => row.rating === null ? [] : [{ interviewScore: row.score, hrisPerformanceRating: row.rating }]);
+  const result = computePredictiveValidityStats(pairs);
+  const meta = { horizon: v.horizonDays, sourceRevision: v.version, rubricVersion: v.rubricVersion };
+  if (!result) return { ...meta, suppressed: true };
+  return { ...meta, suppressed: false, methodology: "Pearson 95% Fisher interval and two-sided t test, Spearman midranks",
+    missingOrCensored: all.length - pairs.length, result };
 }

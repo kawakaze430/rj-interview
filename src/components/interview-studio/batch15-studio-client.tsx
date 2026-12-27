@@ -11,32 +11,19 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     id: "R04-F71",
     label: "Blind Pre-Debrief Score-Lock",
     endpoint: "/api/v2/rj_interview/blind-pre-debrief-score-lock",
-    sampleBody: {
-      candidateSessionId: "sess-f71-001",
-      loopId: "loop-staff-eng-2026",
-      aiCompositeScore: 86.5,
-      interviewers: [
-        {
-          interviewerId: "int-bar-raiser-1",
-          submittedAt: "2026-12-19T10:00:00Z",
-          rating: 4,
-          evidenceQuotes: ["Designed idempotent webhook consumer cleanly"],
-        },
-        {
-          interviewerId: "int-hiring-mgr-2",
-          submittedAt: null,
-          rating: null,
-          evidenceQuotes: [],
-        },
-      ],
-      simulateDegraded: false,
+    sampleBody: {},
+    review: {
+      description: "An administrator sets up the loop. Each reviewer can lock one score. Only reviewers who have submitted can see peer evidence before the debrief.",
+      fields: {
+        candidateSessionId: { label: "Session reference" }, loopId: { label: "Loop reference" },
+        interviewers: { label: "Reviewer IDs", type: "lines", hint: "One workspace user UUID per line. Include 2–15 reviewers and exclude the coordinator." },
+        aiCompositeScore: { label: "AI score (0–100)", type: "number", optional: true },
+      },
+      actions: [{ label: "Lock my score", fields: {
+        rating: { label: "My rating", choices: ["1", "2", "3", "4", "5"], type: "number" },
+        evidenceQuotes: { label: "Evidence", type: "lines", hint: "One quote or clip reference per line. Scores are final." },
+      } }],
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
   {
     id: "R04-F72",
