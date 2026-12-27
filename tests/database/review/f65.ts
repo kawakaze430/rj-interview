@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import { user, type Scenario } from "../review-fixture";
+
+const gold = [1,2,3,4];
+const create = { track: "engineering", trainee: user(204),
+  mocks: ["a","b","c","d"].map(id => ({ id, recording: "mock-" + id, gold })) };
+export const scenario: Scenario = {
+  feature: 65, page: "labs", endpoint: "interviewer-training-shadow-calibration-mode",
+  create, different: { ...create, track: "design" },
+  async exercise(call,id) {
+    const { supabaseAdmin } = await import("@/lib/supabase/admin");
+    const grant = async () => (await supabaseAdmin.rpc("rj_panel_eligible",
+      { p_tenant: user(101), p_user: user(204), p_track: "engineering" })).data;
+    const submit = (i: number, status: number, ratings = gold) => call(204,"PATCH",status,
+      { id, expectedVersion: i+1, action: "score", mockId: create.mocks[i].id, ratings });
+    for (const i of [0,1,2]) await submit(i,200);
+    assert.equal(await grant(),true);
+    await submit(2,409);
+    await submit(3,200,[4,3,2,1]);
+    assert.equal(await grant(),false);
+  },
+};
