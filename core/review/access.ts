@@ -85,6 +85,7 @@ export async function commitChange<T>(table: CoreStateTableName, a: Actor, row: 
     .eq("id", row.id).eq("tenant_id", a.tenantId).eq("version", row.version)
     .eq("audit_checksum", row.audit_checksum).select("*").maybeSingle();
   requireAccess(error?.code !== "42501");
+  check(error?.code !== "P0409", "This revision is no longer current.");
   if (error) throw new DomainError("WRITE_FAILED", "Could not save this revision.", 503);
   check(data, "Another change committed first. Reload and review the new version.");
   return data as RecordRow<T>;
