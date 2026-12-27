@@ -19,11 +19,71 @@ $$;
 REVOKE ALL ON FUNCTION public.rj_pack_snapshot(uuid,uuid) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.rj_pack_snapshot(uuid,uuid) TO service_role;
 
+-- Append-only, expiring R22 grants. Neither a workspace owner nor the client
+-- can create a role by nominating an administrator in the pack.
+CREATE TABLE IF NOT EXISTS public.rj_pack_role_events (
+ workspace uuid NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+ approver uuid NOT NULL,
+ authority text NOT NULL CHECK (authority IN ('HR','LEGAL','BAR_RAISER')),
+ revision bigint NOT NULL CHECK (revision > 0),
+ expires_at timestamptz,
+ received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY (workspace,approver,authority,revision)
+);
+ALTER TABLE public.rj_pack_role_events ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.rj_pack_role_events FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE OR REPLACE FUNCTION public.rj_record_pack_role(
+ p_workspace uuid,p_approver uuid,p_authority text,p_revision bigint,p_expires timestamptz
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE latest public.rj_pack_role_events;
+BEGIN
+ -- The integration worker checks R22 and calls this RPC with the source revision.
+ -- Serialize with approval and execution on the same membership.
+ PERFORM 1 FROM public.organization_members WHERE "workspaceId"=p_workspace
+   AND "userId"=p_approver FOR UPDATE;
+ IF NOT FOUND AND p_expires IS NOT NULL THEN
+   RAISE EXCEPTION 'Not a workspace member' USING ERRCODE='42501';
+ END IF;
+ SELECT * INTO latest FROM public.rj_pack_role_events WHERE workspace=p_workspace
+   AND approver=p_approver AND authority=p_authority ORDER BY revision DESC LIMIT 1;
+ IF FOUND AND latest.revision=p_revision AND latest.expires_at IS NOT DISTINCT FROM p_expires THEN RETURN; END IF;
+ IF latest.revision>=p_revision OR p_expires>clock_timestamp()+interval '15 minutes' THEN
+   RAISE EXCEPTION 'Invalid authority revision or lease' USING ERRCODE='P0409';
+ END IF;
+ INSERT INTO public.rj_pack_role_events(workspace,approver,authority,revision,expires_at)
+   VALUES(p_workspace,p_approver,p_authority,p_revision,p_expires);
+END; $$;
+REVOKE ALL ON FUNCTION public.rj_record_pack_role(uuid,uuid,text,bigint,timestamptz) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.rj_record_pack_role(uuid,uuid,text,bigint,timestamptz) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.rj_require_pack_roles(org uuid,v jsonb)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE signer text; until_time timestamptz;
+BEGIN
+ FOREACH signer IN ARRAY ARRAY['HR','LEGAL','BAR_RAISER'] LOOP
+   PERFORM 1 FROM public.organization_members WHERE "workspaceId"=org
+     AND "userId"=(v->>signer)::uuid AND role::text IN ('OWNER','ADMIN') FOR SHARE;
+   IF NOT FOUND THEN RAISE EXCEPTION 'Approver unavailable' USING ERRCODE='P0409'; END IF;
+   SELECT expires_at INTO until_time FROM public.rj_pack_role_events
+     WHERE workspace=org AND approver=(v->>signer)::uuid AND authority=signer
+     ORDER BY revision DESC LIMIT 1;
+   IF until_time IS NULL OR until_time<=clock_timestamp() THEN
+     RAISE EXCEPTION 'Approval role not current' USING ERRCODE='P0409';
+   END IF;
+ END LOOP;
+END; $$;
+REVOKE ALL ON FUNCTION public.rj_require_pack_roles(uuid,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE OR REPLACE FUNCTION public.rj_live_pack_enroll() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE v jsonb := NEW.payload_json->'value'; target uuid; org uuid:=NEW.tenant_id::uuid;
 BEGIN
- IF NEW.payload_json->>'format' IS DISTINCT FROM 'review.v1' OR v->>'interviewId' IS NULL THEN RETURN NEW; END IF;
+ IF NEW.payload_json->>'format' IS DISTINCT FROM 'review.v1' THEN RETURN NEW; END IF;
+ IF v #>> '{history,-1,action}' IN ('bind','approve','publish','execute') THEN
+   PERFORM public.rj_require_pack_roles(org,v);
+ END IF;
+ IF v->>'interviewId' IS NULL THEN RETURN NEW; END IF;
  target := (v->>'interviewId')::uuid;
  IF v #>> '{history,-1,action}'='bind' THEN
    PERFORM 1 FROM public.interviews WHERE id=target AND NOT "isActive" FOR UPDATE;
@@ -56,10 +116,9 @@ BEGIN
     AND payload_json #>> '{value,interviewId}'=target::text FOR SHARE;
  IF v->>'published' IS DISTINCT FROM 'true' OR v->>'prompt' IS DISTINCT FROM public.rj_pack_snapshot(org,target)
    THEN RAISE EXCEPTION 'Approved revision required' USING ERRCODE='P0409'; END IF;
+ PERFORM public.rj_require_pack_roles(org,v);
  FOREACH signer IN ARRAY ARRAY['HR','LEGAL','BAR_RAISER'] LOOP
-   PERFORM 1 FROM public.organization_members WHERE "workspaceId"=org
-     AND "userId"=(v->>signer)::uuid AND role::text IN ('OWNER','ADMIN') FOR SHARE;
-   IF NOT FOUND OR v->'approvals'->>signer IS DISTINCT FROM v->>'digest' THEN
+   IF v->'approvals'->>signer IS DISTINCT FROM v->>'digest' THEN
      RAISE EXCEPTION 'Approval unavailable' USING ERRCODE='P0409';
    END IF;
  END LOOP;
