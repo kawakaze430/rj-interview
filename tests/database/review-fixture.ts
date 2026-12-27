@@ -90,7 +90,17 @@ export async function exercise(s: Scenario, page: Page, origin: string, identiti
   const panel = page.getByRole("region", { name: "Review workspace" });
   const record = panel.locator("details").filter({ hasText: id });
   await record.waitFor();
-  await record.locator("summary").click();
+  if (s.feature === 44) {
+    const elapsed = await record.evaluate(async el => {
+      const start = performance.now();
+      el.querySelector("summary")!.click();
+      await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+      if (el.querySelectorAll("article").length !== 5 || el.querySelectorAll("blockquote").length !== 10)
+        throw new Error("Missing rounds or evidence");
+      return performance.now()-start;
+    });
+    assert.ok(elapsed < 400, "Five-round packet render took " + elapsed + "ms");
+  } else await record.locator("summary").click();
   await record.locator("pre").waitFor();
   assert.ok((await record.locator("pre").innerText()).length > 2);
   await page.reload();

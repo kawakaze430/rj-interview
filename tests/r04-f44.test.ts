@@ -12,12 +12,13 @@ const rounds = Array.from({ length: 5 }, (_, i) => ({
     [id, { rating: 4, evidenceQuotes: ["clip:" + i], submittedAt: "2026-11-01T00:00:00Z" }])),
 }));
 const setup = { candidateSessionId: "s", expectedRounds: 5, roundIds: rounds.map(r => r.id), meetingStart: "2026-11-02T00:00:00Z" };
+const plan = { round_ids: setup.roundIds, cutoff: setup.meetingStart };
 test("F44 requires all five timely, distinct, locked rounds and renders an immutable packet", () => {
   assert.equal(create.safeParse({ ...setup, roundIds: [rounds[0].id] }).success, false);
-  assert.throws(() => freeze(setup, rounds.slice(1)));
-  assert.throws(() => freeze({ ...setup, meetingStart: "2026-10-01T00:00:00Z" }, rounds));
+  assert.throws(() => freeze(setup, rounds.slice(1), plan));
+  assert.throws(() => freeze({ ...setup, meetingStart: "2026-10-01T00:00:00Z" }, rounds, plan));
   const start = performance.now();
-  const room = freeze(setup, rounds, Date.UTC(2027,0));
+  const room = freeze(setup, rounds, plan, Date.UTC(2027,0));
   const result = JSON.stringify(packet(room));
   assert.ok(performance.now() - start < 400);
   assert.match(result, /clip:4/);
@@ -26,4 +27,14 @@ test("F44 requires all five timely, distinct, locked rounds and renders an immut
   assert.throws(() => cast(voted, input, actor(204)));
   assert.throws(() => cast(voted, input, actor(201)));
   assert.equal(cast(voted, input, actor(205)).votes[1].previous, voted.votes[0].digest);
+});
+
+test("F44 a caller cannot drop four rounds or move the sealed cutoff", () => {
+  const subset = create.parse({ ...setup, expectedRounds: 1, roundIds: [rounds[0].id] });
+  assert.throws(() => freeze(subset, rounds.slice(0,1), plan, Date.UTC(2027,0)));
+  assert.throws(() => freeze(setup, rounds, { ...plan, cutoff: "2026-11-03T00:00:00Z" }));
+  const extra = actor(206).actorId;
+  const changed = rounds.map((r,i) => i ? r : { ...r, interviewers: [...panel, extra],
+    submissions: { ...r.submissions, [extra]:r.submissions[panel[0]] } });
+  assert.equal(freeze(setup,changed,plan,Date.UTC(2027,0)).voters.length,3);
 });
