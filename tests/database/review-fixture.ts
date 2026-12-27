@@ -30,12 +30,22 @@ export async function exercise(s: Scenario, page: Page, origin: string, identiti
     assert.ok(pair);
     return pair[0];
   };
+  // These scenarios all share one real admission bucket. Leave room for both
+  // competing writes and browser requests without disabling admission in CI.
+  const budget = await supabaseAdmin.from("rj_interview_tenant_rate_buckets")
+    .select("tokens,refilled_at").eq("tenant_id",user(101)).eq("scope","studio.api").maybeSingle();
+  assert.ifError(budget.error);
+  if (budget.data) {
+    const elapsed = Date.now() - Date.parse(budget.data.refilled_at);
+    const wait = ((s.prepare ? 46 : 30) - Number(budget.data.tokens)) * 500 - elapsed;
+    if (wait > 0) await delay(Math.ceil(wait));
+  }
   await s.prepare?.(origin, auth);
   const key = randomUUID();
-  const send = async (n: number, method: string, body?: Body, suffix = "") => {
+  const send = async (n: number, method: string, body?: Body, suffix = "", requestKey = key) => {
     for (let attempt = 0; attempt < 6; attempt++) {
       const r = await fetch(endpoint + suffix, { method, headers: {
-        authorization: auth(n), "Content-Type": "application/json", "Idempotency-Key": key,
+        authorization: auth(n), "Content-Type": "application/json", "Idempotency-Key": requestKey,
         Accept: "text/event-stream, application/json",
       }, body: body && JSON.stringify(body) });
       const json = await r.json();
@@ -55,10 +65,14 @@ export async function exercise(s: Scenario, page: Page, origin: string, identiti
   const balance = () => repo.getTotalConsumedUnits(user(101), feature);
   const before = await balance();
   await call(203, "POST", 403, s.create);
-  const creates = await Promise.all([send(201, "POST", s.create), send(201, "POST", s.create)]);
-  assert.deepEqual(creates.map(v => v.status).sort(), [200,201], feature + " concurrent creates");
+  const creates = await Promise.all(Array.from({ length: 4 }, () => send(201, "POST", s.create)));
+  assert.deepEqual(creates.map(v => v.status).sort(), [200,200,200,201], feature + " concurrent creates");
   const id: string = creates[0].json.data.id;
-  assert.equal(creates[1].json.data.id, id);
+  assert.ok(creates.every(result => result.json.data.id === id));
+  // A distinct request key cannot claim an existing business object or charge twice.
+  const collision = await send(201, "POST", s.create, "", randomUUID());
+  assert.equal(collision.status, 409);
+  assert.ok(!collision.json.data);
   await call(201, "POST", 409, s.different);
   assert.equal(await balance(), before + (s.units ?? 1));
   await call(202, "GET", 404, undefined, "?id=" + id);
@@ -76,6 +90,9 @@ export async function exercise(s: Scenario, page: Page, origin: string, identiti
   const panel = page.getByRole("region", { name: "Review workspace" });
   const record = panel.locator("details").filter({ hasText: id });
   await record.waitFor();
+  await record.locator("summary").click();
+  await record.locator("pre").waitFor();
+  assert.ok((await record.locator("pre").innerText()).length > 2);
   await page.reload();
   await page.getByRole("button", { name: new RegExp("^" + feature + ":") }).click();
   await record.waitFor();
