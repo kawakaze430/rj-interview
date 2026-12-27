@@ -19,31 +19,36 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .node-version
           cache: npm
 
-      - run: npm ci
-
-      - name: Dependency security audit
-        run: npm run audit:dependencies
+      - name: Install locked dependencies
+        id: install
+        run: npm ci
 
       - name: Lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run lint
 
       - name: Type Check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npx tsc --noEmit
 
       - name: Test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run test:web --if-present
 
       - name: Install functional-test browser
+        id: browser
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npx playwright install --with-deps chromium
 
       - name: Functional product tests
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: npm run test:functional
         env:
           NEXT_TELEMETRY_DISABLED: "1"
@@ -55,6 +60,7 @@ jobs:
           GEMINI_API_KEY: build-placeholder
 
       - name: Build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: "1"
@@ -64,3 +70,181 @@ jobs:
           SUPABASE_ANON_KEY: build-placeholder
           SUPABASE_SERVICE_ROLE_KEY: build-placeholder
           GEMINI_API_KEY: build-placeholder
+
+      # Keep audit failures blocking without hiding independent product checks.
+      - name: Dependency security audit
+        id: dependency-audit
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run audit:dependencies
+
+      - name: Report non-breaking lockfile remediation
+        if: ${{ !cancelled() && steps.dependency-audit.outcome == 'failure' }}
+        shell: bash
+        run: |
+          # Report npm's lockfile proposal without applying a forced upgrade.
+          rc=0
+          npm audit fix --package-lock-only --ignore-scripts || rc=$?
+          git diff -- package.json package-lock.json
+          exit "$rc"
+
+  database-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Test core persistence contracts on PostgreSQL
+        shell: bash
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres createdb rj_foundation_ci
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci <<'SQL'
+          CREATE ROLE anon NOLOGIN;
+          CREATE ROLE authenticated NOLOGIN;
+          CREATE ROLE service_role NOLOGIN BYPASSRLS;
+          CREATE TABLE public.organizations (id uuid PRIMARY KEY);
+          CREATE TABLE public.organization_members ("workspaceId" uuid, "userId" uuid, role text);
+          CREATE SCHEMA auth;
+          CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
+            SELECT (nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub')::uuid;
+          $$;
+          SQL
+          cat supabase/migrations/202612180001_batch1_r04_f01_f05.sql \
+              supabase/migrations/202612180002_batch2_r04_f06_f10.sql \
+              supabase/migrations/202612180003_batch3_r04_f11_f15.sql \
+              supabase/migrations/202612180004_batch4_r04_f16_f20.sql \
+              supabase/migrations/202612180005_batch5_r04_f21_f25.sql \
+              supabase/migrations/202612180006_batch6_r04_f26_f30.sql \
+              supabase/migrations/202612180007_batch7_r04_f31_f35.sql \
+              supabase/migrations/202612180008_batch8_r04_f36_f40.sql \
+              supabase/migrations/202612180009_batch9_r04_f41_f45.sql \
+              supabase/migrations/202612180010_batch10_r04_f46_f50.sql \
+              supabase/migrations/202612180011_batch11_r04_f51_f55.sql \
+              supabase/migrations/202612180012_batch12_r04_f56_f60.sql \
+              supabase/migrations/202612180013_batch13_r04_f61_f65.sql \
+              supabase/migrations/202612180014_batch14_r04_f66_f70.sql \
+              supabase/migrations/202612190015_remediate_running_status_and_gin_indexes.sql \
+              supabase/migrations/202612190016_batch15_r04_f71_f75.sql \
+              supabase/migrations/202612190017_batch16_r04_f76_f80.sql \
+              supabase/migrations/202612210001_core_usage_totals.sql \
+              tests/database/core-usage-totals.sql \
+              supabase/migrations/202612210002_core_state_search.sql \
+              tests/database/core-state-search.sql \
+              supabase/migrations/202612210003_core_atomic_usage.sql \
+              tests/database/core-atomic-usage.sql \
+              supabase/migrations/202612210004_core_tenant_rate_limit.sql \
+              tests/database/core-tenant-rate-limit.sql \
+              supabase/migrations/202612210005_core_tenant_circuit.sql \
+              tests/database/core-tenant-circuit.sql \
+            | sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci
+      - name: Verify concurrent retries commit exactly once
+        shell: bash
+        run: |
+          out="$(mktemp -d)"
+          pids=()
+          for i in 1 2 3 4 5 6 7 8; do
+            sudo -u postgres psql -X -qAt -v ON_ERROR_STOP=1 rj_foundation_ci \
+              < tests/database/core-atomic-usage-race.sql > "$out/$i" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc false "$out"/* | awk '{s+=$1} END{print s}')" = 1
+          test "$(grep -hxc true "$out"/* | awk '{s+=$1} END{print s}')" = 7
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci <<'SQL'
+          DO $$
+          BEGIN
+            IF (SELECT count(*)
+                FROM public.rj_interview_core_usage_ledger AS usage
+                JOIN public.rj_interview_core_f02_state_f02 AS state
+                  ON state.id = usage.resource_id AND state.tenant_id = usage.tenant_id
+                WHERE state.idempotency_key = 'racing-retries'
+                  AND usage.units_consumed = 3 AND usage.feature_id = 'R04-F02') <> 1 THEN
+              RAISE EXCEPTION 'Concurrent replays must record exactly one charge';
+            END IF;
+          END;
+          $$;
+          SQL
+      - name: Verify shared rate limiting across connections
+        shell: bash
+        run: |
+          out="$(mktemp -d)"
+          pids=()
+          for i in 1 2 3 4 5 6; do
+            sudo -u postgres psql -X -qAt -v ON_ERROR_STOP=1 rj_foundation_ci > "$out/$i" <<'SQL' &
+          SET ROLE service_role;
+          SELECT public.rj_interview_core_consume_rate_bucket(
+            '00000000-0000-0000-0000-000000000101', 'parallel-fixture', 2, 0.01, 1
+          )->>'allowed';
+          SQL
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc true "$out"/* | awk '{s+=$1} END{print s}')" = 2
+          test "$(grep -hxc false "$out"/* | awk '{s+=$1} END{print s}')" = 4
+      - name: Verify exactly one recovery probe across connections
+        shell: bash
+        run: |
+          out="$(mktemp -d)"
+          pids=()
+          for i in 1 2 3 4 5 6; do
+            sudo -u postgres psql -X -qAt -v ON_ERROR_STOP=1 rj_foundation_ci > "$out/$i" <<'SQL' &
+          SET ROLE service_role;
+          SELECT (public.rj_interview_core_circuit_event(
+            '00000000-0000-0000-0000-000000000101', 'race-probe', 'acquire'
+          )->>'epoch') IS NOT NULL;
+          SQL
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc t "$out"/* | awk '{s+=$1} END{print s}')" = 1
+          test "$(grep -hxc f "$out"/* | awk '{s+=$1} END{print s}')" = 5
+
+      - name: Verify authenticated reads, atomic writes and upgrades across all 80 tables
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pass in 1 2; do
+            sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 rj_foundation_ci < supabase/migrations/202612240001_core_state_access.sql
+          done
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci < tests/database/core-state-access.sql
+      - name: Validate ownership and workspace deletion for all state formats
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pass in 1 2; do
+            sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 rj_foundation_ci < supabase/migrations/202612240002_core_workspace_keys.sql
+          done
+          # Explicit owners for the historical text-key search fixtures.
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci <<'SQL'
+          INSERT INTO public.rj_interview_workspace_keys (tenant_key, workspace_id) VALUES
+            ('workspace:alpha', '00000000-0000-0000-0000-000000000101'),
+            ('workspace:beta', '00000000-0000-0000-0000-000000000102');
+          SQL
+          for pass in 1 2; do
+            sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 rj_foundation_ci < supabase/migrations/202612240003_core_workspace_cascade.sql
+          done
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci < tests/database/core-workspace-cascade.sql
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Exercise the repository, signed JWTs and production Studio against PostgREST
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CORE_FIXTURE_JWT_SECRET="$(openssl rand -hex 32)"
+          gateway="$(openssl rand -hex 24)"
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci <<SQL
+          CREATE ROLE core_gateway LOGIN NOINHERIT PASSWORD '$gateway';
+          GRANT anon, authenticated, service_role TO core_gateway;
+          SQL
+          docker run --detach --rm --name core-postgrest --network host \
+            -e PGRST_DB_URI="postgres://core_gateway:$gateway@127.0.0.1:5432/rj_foundation_ci" \
+            -e PGRST_DB_SCHEMAS=public -e PGRST_DB_ANON_ROLE=anon \
+            -e PGRST_JWT_SECRET="$CORE_FIXTURE_JWT_SECRET" \
+            -e PGRST_SERVER_HOST=127.0.0.1 -e PGRST_SERVER_PORT=3311 \
+            postgrest/postgrest:v12.2.12
+          trap 'docker stop core-postgrest' EXIT
+          curl --fail --silent --show-error --retry-connrefused --retry 12 --retry-delay 1 -o /dev/null http://127.0.0.1:3311/
+          node --import tsx --test tests/database/core-postgrest.integration.ts

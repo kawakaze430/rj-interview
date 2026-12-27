@@ -209,6 +209,7 @@ export function Sidebar({
     { name: t("sidebar.sessions"), href: "/candidates", icon: PlayCircle },
     { name: t("sidebar.questions"), href: "/questions", icon: HelpCircle },
     { name: t("sidebar.answerBank"), href: "/answer-bank", icon: BookMarked },
+    { name: "Interview Studio", href: "/interview-studio", icon: Gauge },
   ];
 
   useEffect(() => {
@@ -437,7 +438,7 @@ export function Sidebar({
                     .signOut({ scope: "local" })
                     .catch(() => {});
                 }
-                window.location.href = "/login";
+                window.location.assign(new URL("/login", window.location.origin).href);
               }}
             >
               {signingOut ? (

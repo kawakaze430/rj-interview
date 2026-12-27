@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const MAX_UNBIASED_BYTE =
   Math.floor(256 / ALPHABET.length) * ALPHABET.length;
@@ -11,8 +13,8 @@ export function nanoid(size = 21): string {
 
   while (id.length < size) {
     const remaining = size - id.length;
-    const bytes = crypto.getRandomValues(
-      new Uint8Array(Math.ceil((remaining * 256) / MAX_UNBIASED_BYTE)),
+    const bytes = randomBytes(
+      Math.ceil((remaining * 256) / MAX_UNBIASED_BYTE),
     );
 
     for (let index = 0; index < bytes.length; index++) {

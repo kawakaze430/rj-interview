@@ -271,7 +271,7 @@ export default function AccountPage() {
       } else {
         // Account already deleted server-side; signOut may fail so don't await
         supabase.auth.signOut().catch(() => {});
-        window.location.href = "/login";
+        window.location.assign(new URL("/login", window.location.origin).href);
         return;
       }
     } finally {

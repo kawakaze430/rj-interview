@@ -1,0 +1,173 @@
+"use client";
+
+import React from "react";
+import {
+  InteractiveStudioConsole,
+  type StudioFeatureConfig,
+} from "./interactive-studio-console";
+
+const FEATURES: readonly StudioFeatureConfig[] = [
+  {
+    id: "R04-F76",
+    label: "Internal Mobility & Skills Verification",
+    endpoint: "/api/v2/rj_interview/internal-mobility-workforce-skills-verification",
+    sampleBody: {
+      employeeId: "emp-9042",
+      department: "Platform Engineering",
+      assessmentDomain: "AI_ENGINEERING",
+      skillAssessments: [
+        { skillName: "Distributed Systems", verifiedScore: 91, targetThreshold: 80 },
+        { skillName: "LLM Evaluation", verifiedScore: 86, targetThreshold: 75 },
+      ],
+      openInternalRoles: [
+        {
+          roleId: "role-staff-ai",
+          roleTitle: "Staff AI Platform Engineer",
+          requiredSkills: ["Distributed Systems", "LLM Evaluation"],
+        },
+      ],
+      managerOptInSharing: true,
+      simulateDegraded: false,
+    },
+    patchBody: (row, notes, simulateDegraded) => ({
+      id: row.id,
+      expectedVersion: row.version,
+      reviewerNotes: notes,
+      simulateDegraded,
+    }),
+  },
+  {
+    id: "R04-F77",
+    label: "Enterprise MCP Server (P3/P7)",
+    endpoint: "/api/v2/rj_interview/enterprise-assessment-mcp-server-p3-p7",
+    sampleBody: {
+      agentClientId: "P3_KESTREL_AGENT",
+      oauthScope: "mcp:draft",
+      toolName: "compile_rubric",
+      toolArguments: { role: "Senior Go Backend Engineer", competencies: 5 },
+      humanGateApproved: true,
+      simulateDegraded: false,
+    },
+    patchBody: (row, notes, simulateDegraded) => ({
+      id: row.id,
+      expectedVersion: row.version,
+      reviewerNotes: notes,
+      simulateDegraded,
+    }),
+  },
+  {
+    id: "R04-F78",
+    label: "Longitudinal Talent-Graph Calibration",
+    endpoint: "/api/v2/rj_interview/longitudinal-talent-graph-outcome-calibration",
+    sampleBody: {
+      cohortName: "Global-Backend-2026-Q4",
+      department: "Engineering",
+      geography: "EU-WEST",
+      baselineMeanScore: 76,
+      baselineStdDev: 8.5,
+      anonymizedRubricVectors: [
+        {
+          anonymizedVectorId: "vec-001",
+          meanRubricScore: 78,
+          funnelPassRatePct: 34,
+          questionExposureCount: 12,
+        },
+        {
+          anonymizedVectorId: "vec-002",
+          meanRubricScore: 74,
+          funnelPassRatePct: 31,
+          questionExposureCount: 18,
+        },
+      ],
+      simulateDegraded: false,
+    },
+    patchBody: (row, notes, simulateDegraded) => ({
+      id: row.id,
+      expectedVersion: row.version,
+      reviewerNotes: notes,
+      simulateDegraded,
+    }),
+  },
+  {
+    id: "R04-F79",
+    label: "Open-Weight AI & GPU Strategy",
+    endpoint: "/api/v2/rj_interview/open-weight-ai-model-research-gpu-strategy",
+    sampleBody: {
+      strategyName: "Balanced-L40S-2026-Stack",
+      deploymentTier: "BALANCED_L40S",
+      availableVramGb: 96,
+      monthlyTokensMillions: 250,
+      fineTuningMethod: "QLORA",
+      candidateModels: [
+        {
+          modelId: "Qwen3.5-9B",
+          license: "APACHE_2_0",
+          vramGbRequired: 12,
+          estimatedCostPer1mTokUsd: 0.06,
+          role: "DIALOGUE_SLM",
+        },
+        {
+          modelId: "Qwen3-30B-A3B",
+          license: "APACHE_2_0",
+          vramGbRequired: 36,
+          estimatedCostPer1mTokUsd: 0.16,
+          role: "RUBRIC_REASONING",
+        },
+        {
+          modelId: "Qwen3Guard-Stream",
+          license: "APACHE_2_0",
+          vramGbRequired: 8,
+          estimatedCostPer1mTokUsd: 0.02,
+          role: "SAFETY_GUARD",
+        },
+      ],
+      simulateDegraded: false,
+    },
+    patchBody: (row, notes, simulateDegraded) => ({
+      id: row.id,
+      expectedVersion: row.version,
+      reviewerNotes: notes,
+      simulateDegraded,
+    }),
+  },
+  {
+    id: "R04-F80",
+    label: "Autonomous NL AI Execution",
+    endpoint: "/api/v2/rj_interview/autonomous-natural-language-ai-execution",
+    sampleBody: {
+      naturalLanguageBrief:
+        "Screen 120 Senior Go backend applicants on distributed locking and Postgres indexing, probe their actual resume projects, and shortlist the top 10 with evidence timestamps.",
+      targetRole: "Senior Go Backend Engineer",
+      candidateCount: 120,
+      maxMinutesPerInterview: 20,
+      budgetCeilingUsd: 250,
+      rubricApprovedByHiringManager: true,
+      humanReviewRequiredForShortlist: true,
+      proposedActions: [
+        "compile_interview_rubric",
+        "parse_candidate_resume",
+        "launch_voice_relay_session",
+        "score_competency_transcript",
+        "sync_ats_scorecard",
+      ],
+      simulateDegraded: false,
+    },
+    patchBody: (row, notes, simulateDegraded) => ({
+      id: row.id,
+      expectedVersion: row.version,
+      reviewerNotes: notes,
+      simulateDegraded,
+    }),
+  },
+];
+
+export function Batch16StudioClient() {
+  return (
+    <InteractiveStudioConsole
+      title="Internal Mobility, MCP & Autonomous AI"
+      subtitle="Internal mobility badges, P3/P7 scoped MCP server, longitudinal talent-graph drift, open-weight GPU strategy, and HITL autonomous NL execution."
+      batchLabel="Batch 16 · R04-F76 – R04-F80"
+      features={FEATURES}
+    />
+  );
+}

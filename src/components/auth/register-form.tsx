@@ -61,7 +61,7 @@ export function RegisterForm() {
       }
 
       if (data.session) {
-        window.location.href = "/dashboard";
+        window.location.assign(new URL("/dashboard", window.location.origin).href);
         return;
       }
 
@@ -80,7 +80,7 @@ export function RegisterForm() {
         return;
       }
 
-      window.location.href = "/dashboard";
+      window.location.assign(new URL("/dashboard", window.location.origin).href);
     } finally {
       setLoading(false);
     }
