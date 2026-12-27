@@ -223,6 +223,16 @@ jobs:
             sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 rj_foundation_ci < supabase/migrations/202612240003_core_workspace_cascade.sql
           done
           sudo -u postgres psql -X -v ON_ERROR_STOP=1 rj_foundation_ci < tests/database/core-workspace-cascade.sql
+      - name: Reapply review migrations and verify service-only privileges
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pass in 1 2; do
+            for migration in supabase/migrations/*_review_*.sql; do
+              sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 rj_foundation_ci < "$migration"
+            done
+          done
+          sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 rj_foundation_ci < tests/database/review.sql
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .node-version

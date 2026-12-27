@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ReviewPanel, type ReviewForm } from "./review-panel";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -18,6 +19,7 @@ export interface StudioFeatureConfig {
   id: string;
   label: string;
   endpoint: string;
+  review?: ReviewForm;
   sampleBody: Record<string, unknown>;
   defaultReviewerNotes?: string;
   patchBody?: (
@@ -238,12 +240,13 @@ export function InteractiveStudioConsole({
   useEffect(() => {
     setRecords([]);
     setAvailable(false);
+    if (feature.review) return;
     const timer = setTimeout(() => void loadRecords(), 250);
     return () => {
       clearTimeout(timer);
       activeLoad.current?.abort();
     };
-  }, [loadRecords]);
+  }, [loadRecords, feature.review]);
 
   const filteredRecords = useMemo(() => {
     return records.filter((row) => {
@@ -479,6 +482,7 @@ export function InteractiveStudioConsole({
         ))}
       </div>
 
+      {feature.review ? <ReviewPanel key={feature.id} config={feature.review} endpoint={feature.endpoint} /> : <>
       {!apiKey.trim() && <PersonalActivity key={feature.id} feature={feature.id} />}
 
       <div className="grid gap-4 rounded-lg border bg-card p-4 md:grid-cols-2">
@@ -688,6 +692,7 @@ export function InteractiveStudioConsole({
           )}
         </div>
       </div>
+      </>}
     </div>
   );
 }

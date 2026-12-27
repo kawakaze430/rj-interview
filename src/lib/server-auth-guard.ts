@@ -55,7 +55,7 @@ export interface AuthLookupPort {
   admitWorkspace?: typeof admitWorkspace;
   findApiKey(rawKey: string, keySha256: string): Promise<ApiKeyRecord | null>;
   touchApiKeyLastUsed(rawKey: string): Promise<void>;
-  findPrimaryMembership(userId: string): Promise<MembershipRecord | null>;
+  findPrimaryMembership(userId: string, workspaceId?: string, requireSingle?: boolean): Promise<MembershipRecord | null>;
   getBearerUser?(token: string): Promise<{ id: string } | null>;
   getSessionUser(): Promise<{ id: string } | null>;
   checkApiKeyRateLimit(keyFingerprint: string): Response | null;
@@ -145,17 +145,14 @@ export function createSupabaseAuthLookup(): AuthLookupPort {
       if (error) throw new Error("API key usage update failed.");
     },
 
-    async findPrimaryMembership(userId: string): Promise<MembershipRecord | null> {
+    async findPrimaryMembership(userId: string, workspaceId?: string, requireSingle?: boolean): Promise<MembershipRecord | null> {
       const { supabaseAdmin } = await import("@/lib/supabase/admin");
-      const { data, error } = await supabaseAdmin
-        .from("organization_members")
-        .select("workspaceId, role")
-        .eq("userId", userId)
-        .order("workspaceId")
-        .limit(1)
-        .maybeSingle();
-
+      let query = supabaseAdmin.from("organization_members").select("workspaceId, role").eq("userId", userId);
+      if (workspaceId) query = query.eq("workspaceId", workspaceId);
+      const { data: memberships, error } = await query.order("workspaceId").limit(requireSingle ? 2 : 1);
       if (error) throw new Error("Membership lookup failed.");
+      if (memberships?.length !== 1) return null;
+      const data = memberships[0];
       if (!data?.workspaceId) return null;
       return {
         workspaceId: String(data.workspaceId),
@@ -183,6 +180,8 @@ export function createSupabaseAuthLookup(): AuthLookupPort {
 }
 
 export interface AuthenticateOptions {
+  workspaceId?: string;
+  explicitWorkspace?: boolean;
   requiredPermission?: CorePermission;
   lookup?: AuthLookupPort;
   now?: () => Date;
@@ -314,15 +313,15 @@ async function authenticate(request: Request, options: AuthenticateOptions): Pro
     };
   }
 
-  const membership = await lookup.findPrimaryMembership(actorId);
-  if (!membership?.workspaceId) {
+  const membership = await lookup.findPrimaryMembership(actorId, options.workspaceId, options.explicitWorkspace);
+  if (!membership?.workspaceId || (options.workspaceId && membership.workspaceId !== options.workspaceId)) {
     return {
       ok: false,
       response: noStoreJson(
         {
           error: {
             code: "FORBIDDEN",
-            message: "Authenticated user has no active workspace membership.",
+            message: "Select one workspace with an active membership.",
           },
         },
         { status: 403 },

@@ -1,3 +1,5 @@
+import { readdirSync } from "node:fs";
+import { exercise, user } from "./review-fixture";
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -26,6 +28,8 @@ function token(role: "service_role" | "authenticated", subject = actorId) {
 
 test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 720_000 }, async (t) => {
   const authToken = token("authenticated");
+  const identities = new Map([201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211]
+    .map(n => ["Bearer " + (n === 201 ? authToken : token("authenticated", user(n))), user(n)] as const));
   const authUser = { id: actorId, aud: "authenticated", role: "authenticated", email: "core-fixture@example.test",
     app_metadata: { provider: "email", providers: ["email"] }, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" };
   let appOrigin = "";
@@ -42,9 +46,9 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
       return;
     }
     if (path === "/auth/v1/user" && incoming.method === "GET") {
-      const valid = incoming.headers.authorization === "Bearer " + authToken;
+      const valid = identities.get(incoming.headers.authorization ?? "");
       outgoing.writeHead(valid ? 200 : 401, { "content-type": "application/json" });
-      outgoing.end(JSON.stringify(valid ? authUser : { message: "Invalid synthetic session" }));
+      outgoing.end(JSON.stringify(valid ? { ...authUser, id: valid } : { message: "Invalid synthetic session" }));
       return;
     }
     if (!path?.startsWith("/rest/v1/")) {
@@ -138,7 +142,7 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
     assert.equal(await circuit().run(otherTenantId, async () => true), true);
   });
 
-  await t.test("production dashboard reads real activity with a verified session", { timeout: 660_000 }, async () => {
+  await t.test("production dashboard reads real activity with a verified session", { timeout: 660_000 }, async (dashboard) => {
     const origin = process.env.SUPABASE_URL!;
     // Use the real SSR client to establish synthetic cookie storage; no app auth bypass.
     const cookieJar = new Map<string, string>();
@@ -162,7 +166,7 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
     const serverEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1",
       NODE_OPTIONS: "--max-old-space-size=4096",
       NEXT_PUBLIC_SUPABASE_URL: origin, NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
-      GEMINI_API_KEY: "build-placeholder" };
+      RJ_INTERVIEW_SIGNING_SECRET: randomUUID(), GEMINI_API_KEY: "build-placeholder" };
     // Compile against the same synthetic fixture URL used by the browser, then serve the production build.
     const build = spawn(process.execPath, ["node_modules/next/dist/bin/next", "build"], {
       env: serverEnv, stdio: "inherit",
@@ -221,6 +225,12 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
       await panel.getByText(rows[0].id, { exact: true }).waitFor();
       await page.getByRole("button", { name: /^R04-F02:/ }).click();
       await panel.getByText(rows[0].id, { exact: true }).waitFor({ state: "detached" });
+      for (const file of readdirSync("tests/database/review").filter(name => /^f[0-9]+\.ts$/.test(name)).sort()) {
+        const { scenario } = await import("./review/" + file);
+        await dashboard.test(file + " authenticated route, contention, replay and browser recovery", async () => {
+          await exercise(scenario, page, appOrigin, identities);
+        });
+      }
       await context.close();
     } finally {
       await browser?.close();
