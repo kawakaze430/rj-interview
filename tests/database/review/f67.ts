@@ -5,7 +5,7 @@ const create = { participant: user(204), bankRevision: "v1", candidateSessionId:
   bank: [1,2].map(n => ({ itemId: "i"+n, difficultyB: 0, discriminationA: 1, guessingC: 0.2,
     prompt: "item "+n, options: ["a","b"], answer: 2 })) };
 export const scenario: Scenario = {
-  feature: 67, page: "labs", endpoint: "computerized-adaptive-testing-irt-engine", create,
+  feature: 67, page: "assessment-ops", endpoint: "computerized-adaptive-testing-irt-engine", create,
   different: { ...create, bankRevision: "v2" },
   async exercise(call,id) {
     const body = { id, expectedVersion: 1, choice: 1, itemId: "i1" };
