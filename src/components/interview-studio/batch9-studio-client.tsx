@@ -101,34 +101,21 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     id: "R04-F44",
     label: "Hiring-Committee Consensus Room",
     endpoint: "/api/v2/rj_interview/hiring-committee-calibration-consensus-room",
-    sampleBody: {
-      candidateLoopId: "loop-staff-01",
-      preMeetingScoreLockEnforced: true,
-      roundScorecards: [
-        {
-          roundId: "r1-coding",
-          interviewerId: "int-1",
-          scoreNormalized: 92,
-          vote: "STRONG_HIRE",
-          submittedBeforeLock: true,
-          evidenceClipUrls: ["https://clips.vitatalent.dev/r1"],
-        },
-        {
-          roundId: "r2-system-design",
-          interviewerId: "int-2",
-          scoreNormalized: 86,
-          vote: "HIRE",
-          submittedBeforeLock: true,
-          evidenceClipUrls: ["https://clips.vitatalent.dev/r2"],
-        },
-      ],
+    sampleBody: {},
+    review: {
+      refreshSeconds: 10,
+      description: "Open a meeting from completed blind scorecards for the same session. The panel must be the same on every round. Each voter has one final vote.",
+      fields: {
+        candidateSessionId: { label: "Session reference" },
+        roundIds: { label: "Locked scorecard IDs", type: "lines", hint: "One F71 record UUID per round" },
+        expectedRounds: { label: "Scheduled rounds", type: "number" },
+        meetingStart: { label: "Meeting cutoff (UTC)", hint: "Use ISO 8601, for example 2026-12-20T12:00:00Z" },
+      },
+      actions: [{ label: "Cast final vote", fields: {
+        vote: { label: "Decision", choices: ["HIRE","STRONG_HIRE","LEAN_NO_HIRE","NO_HIRE"] },
+        reason: { label: "Evidence for this decision", type: "text" },
+      } }],
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
   {
     id: "R04-F45",

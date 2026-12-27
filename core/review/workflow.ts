@@ -25,7 +25,7 @@ export function render<T>(row: RecordRow<T>, payload: unknown) {
   return { id, status, version, updated_at, created_at, title: row.payload_json.label, payload_json: payload };
 }
 
-async function boundedBody(request: Request) {
+export async function boundedBody(request: Request) {
   const reader = request.body?.getReader();
   if (!reader || request.headers.get("content-type")?.split(";")[0] !== "application/json") {
     throw new DomainError("INVALID_BODY", "Send a JSON request.", 400);

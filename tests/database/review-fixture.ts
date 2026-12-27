@@ -30,6 +30,16 @@ export async function exercise(s: Scenario, page: Page, origin: string, identiti
     assert.ok(pair);
     return pair[0];
   };
+  // These scenarios all share one real admission bucket. Leave room for both
+  // competing writes and browser requests without disabling admission in CI.
+  const budget = await supabaseAdmin.from("rj_interview_tenant_rate_buckets")
+    .select("tokens,refilled_at").eq("tenant_id",user(101)).eq("scope","studio.api").maybeSingle();
+  assert.ifError(budget.error);
+  if (budget.data) {
+    const elapsed = Date.now() - Date.parse(budget.data.refilled_at);
+    const wait = ((s.prepare ? 42 : 26) - Number(budget.data.tokens)) * 500 - elapsed;
+    if (wait > 0) await delay(Math.ceil(wait));
+  }
   await s.prepare?.(origin, auth);
   const key = randomUUID();
   const send = async (n: number, method: string, body?: Body, suffix = "") => {
@@ -76,6 +86,9 @@ export async function exercise(s: Scenario, page: Page, origin: string, identiti
   const panel = page.getByRole("region", { name: "Review workspace" });
   const record = panel.locator("details").filter({ hasText: id });
   await record.waitFor();
+  await record.locator("summary").click();
+  await record.locator("pre").waitFor();
+  assert.ok((await record.locator("pre").innerText()).length > 2);
   await page.reload();
   await page.getByRole("button", { name: new RegExp("^" + feature + ":") }).click();
   await record.waitFor();

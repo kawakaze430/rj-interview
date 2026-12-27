@@ -45,3 +45,9 @@ export function project(v: Mobility, a: Actor) {
   return { manager: v.manager, managerOptInSharing: v.shared, badge: v.badge, revoked: v.revoked,
     assessments: v.skillAssessments, matches };
 }
+
+export function verifyBadge(v: Mobility, a: Actor, candidate: string) {
+  const view = project(v,a);
+  requireAccess(!v.revoked && !!view.badge && timingSafeEqualHex(candidate,view.badge.signature));
+  return view.badge.claim;
+}

@@ -7,6 +7,7 @@ type Spec = { label: string; type?: "number" | "json" | "lines" | "check" | "tex
 type Fields = Record<string, Spec>;
 export interface ReviewForm {
   description: string;
+  refreshSeconds?: number;
   fields: Fields;
   actions: { label: string; fields: Fields; action?: string }[];
 }
@@ -101,6 +102,13 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
     window.addEventListener("focus", reset);
     return () => { clearTimeout(timer); request.current?.abort(); window.removeEventListener("focus", reset); };
   }, [refresh]);
+  useEffect(() => {
+    if (!config.refreshSeconds || busy || error) return;
+    const timer = setInterval(() => {
+      if (!document.hidden && !document.activeElement?.closest("form")) void refresh();
+    }, config.refreshSeconds * 1000);
+    return () => clearInterval(timer);
+  }, [busy, error, refresh, config.refreshSeconds]);
   function submit(e: React.FormEvent<HTMLFormElement>, fields: Fields, row?: Row, action?: string) {
     e.preventDefault();
     try {
@@ -129,6 +137,15 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
       <div className="min-w-0 space-y-3">{rows.map(row => <details key={row.id} className="rounded-md border p-3">
         <summary className="cursor-pointer break-words">{row.title} · {row.status} · v{row.version}</summary>
         <code className="break-all text-xs">{row.id}</code>
+        {Array.isArray(row.payload_json.comparisons) && <table className="my-2 w-full text-sm">
+          <caption>Evidence and target by competency</caption>
+          <thead><tr><th>Skill</th><th>Observed</th><th>Target</th></tr></thead>
+          <tbody>{row.payload_json.comparisons.map(c => <tr key={c.skill}>
+            <th scope="row">{c.skill}</th>
+            <td>{c.score == null ? c.issue : <><meter max={c.max} value={c.score} /> {c.score}</>}</td>
+            <td><meter max={c.max} value={c.bar} /> {c.bar}</td>
+          </tr>)}</tbody>
+        </table>}
         <pre className="my-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-3 text-xs">
           {JSON.stringify(row.payload_json, null, 2)}
         </pre>
