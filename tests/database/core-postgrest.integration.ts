@@ -142,7 +142,7 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
     assert.equal(await circuit().run(otherTenantId, async () => true), true);
   });
 
-  await t.test("production dashboard reads real activity with a verified session", { timeout: 660_000 }, async () => {
+  await t.test("production dashboard reads real activity with a verified session", { timeout: 660_000 }, async (dashboard) => {
     const origin = process.env.SUPABASE_URL!;
     // Use the real SSR client to establish synthetic cookie storage; no app auth bypass.
     const cookieJar = new Map<string, string>();
@@ -227,7 +227,7 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
       await panel.getByText(rows[0].id, { exact: true }).waitFor({ state: "detached" });
       for (const file of readdirSync("tests/database/review").filter(name => /^f[0-9]+\.ts$/.test(name)).sort()) {
         const { scenario } = await import("./review/" + file);
-        await t.test(file + " authenticated route, contention, replay and browser recovery", async () => {
+        await dashboard.test(file + " authenticated route, contention, replay and browser recovery", async () => {
           await exercise(scenario, page, appOrigin, identities);
         });
       }
