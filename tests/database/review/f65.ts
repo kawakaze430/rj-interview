@@ -5,7 +5,7 @@ const gold = [1,2,3,4];
 const create = { track: "engineering", trainee: user(204),
   mocks: ["a","b","c","d"].map(id => ({ id, recording: "mock-" + id, gold })) };
 export const scenario: Scenario = {
-  feature: 65, page: "labs", endpoint: "interviewer-training-shadow-calibration-mode",
+  feature: 65, page: "enablement", endpoint: "interviewer-training-shadow-calibration-mode",
   create, different: { ...create, track: "design" },
   async exercise(call,id) {
     const { supabaseAdmin } = await import("@/lib/supabase/admin");
