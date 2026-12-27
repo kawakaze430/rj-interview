@@ -7,11 +7,15 @@ async function fetchWithRetry(
   url: RequestInfo | URL,
   init?: RequestInit,
 ): Promise<Response> {
+  const method = (init?.method ?? (url instanceof Request ? url.method : "GET")).toUpperCase();
+  // A connection reset can occur after a mutation committed.
+  if (method !== "GET" && method !== "HEAD") return fetch(url, init);
   let lastError: unknown;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
       return await fetch(url, init);
     } catch (err) {
+      if (init?.signal?.aborted || (url instanceof Request && url.signal.aborted)) throw err;
       lastError = err;
       if (attempt < MAX_RETRIES) {
         await new Promise((r) => setTimeout(r, BASE_DELAY_MS * 2 ** attempt));

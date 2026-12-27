@@ -1,10 +1,7 @@
 import {
   computeSha256Hex,
-  type CoreStateRepository,
 } from "../../core/shared/production_kernel";
-import { createSupabaseStateRepository } from "../../core/shared/supabase_state_repository";
 import {
-  INTERVIEWER_COACHING_TABLE_NAME,
   POST_CALL_SLA_MS,
   type CreateInterviewerCoachingParsed,
   type DiarizedTurn,
@@ -12,21 +9,15 @@ import {
   type InterviewerCoachingPayload,
 } from "./human_interviewer_quality_coaching_analytics_schema";
 
-export function createInterviewerCoachingSupabaseRepository(): CoreStateRepository<InterviewerCoachingPayload> {
-  return createSupabaseStateRepository<InterviewerCoachingPayload>(
-    INTERVIEWER_COACHING_TABLE_NAME,
-  );
-}
-
 const LEGAL_RISK_PATTERNS: Array<{ rule: string; regex: RegExp }> = [
-  { rule: "marital_or_family_status", regex: /\b(married|spouse|husband|wife|pregnant|children|kids|family plans)\b/i },
-  { rule: "age_or_graduation_year", regex: /\b(how old are you|what year did you graduate|your age|retirement plans)\b/i },
-  { rule: "religion_or_national_origin", regex: /\b(what religion|church do you attend|where are you originally from|native language|citizenship status)\b/i },
-  { rule: "disability_or_medical", regex: /\b(medical condition|disability|sick days|mental health|medication)\b/i },
+  { rule: "marital_or_family_status", regex: /\b(married|spouse|husband|wife|pregnant|children|kids|family plans|childcare|planning a family|have a family|have any children)\b/i },
+  { rule: "age_or_graduation_year", regex: /\b(how old are you|what year did you graduate|your age|retirement plans|date of birth|when were you born|what year were you born)\b/i },
+  { rule: "religion_or_national_origin", regex: /\b(what religion|church do you attend|where are you originally from|native language|citizenship status|religious|what country are you from|where were you born)\b/i },
+  { rule: "disability_or_medical", regex: /\b(medical condition|disability|sick days|mental health|medication|health issues|medical history|physical limitations)\b/i },
 ];
 
 const LEADING_QUESTION_PATTERNS: Array<{ rule: string; regex: RegExp }> = [
-  { rule: "confirmation_bias_tag", regex: /\b(wouldn't you agree|don't you think|obviously you used|surely you would|you probably didn't)\b/i },
+  { rule: "confirmation_bias_tag", regex: /\b(wouldn't you agree|don't you think|obviously you used|surely you would|you probably didn't|isn't it true|aren't you|am i right|you would agree|would you agree that|didn't you|surely you)\b/i },
   { rule: "answer_presupposition", regex: /\b(isn't it true that|you agree that .* is best)\b/i },
 ];
 
@@ -35,7 +26,7 @@ export function auditInterviewerTurns(turns: DiarizedTurn[]): FlaggedUtterance[]
   for (const turn of turns) {
     if (turn.speaker !== "INTERVIEWER") continue;
     for (const pat of LEGAL_RISK_PATTERNS) {
-      if (pat.regex.test(turn.utterance)) {
+      if (pat.regex.test(turn.utterance.replaceAll("’", "'"))) {
         flags.push({
           turnId: turn.turnId,
           flagType: "LEGAL_RISK_PROTECTED_CLASS",
@@ -44,7 +35,7 @@ export function auditInterviewerTurns(turns: DiarizedTurn[]): FlaggedUtterance[]
       }
     }
     for (const pat of LEADING_QUESTION_PATTERNS) {
-      if (pat.regex.test(turn.utterance)) {
+      if (pat.regex.test(turn.utterance.replaceAll("’", "'"))) {
         flags.push({
           turnId: turn.turnId,
           flagType: "LEADING_QUESTION",
@@ -76,7 +67,7 @@ export function buildInterviewerCoachingPayload(
     totalSec > 0 ? Number(((candidateSec / totalSec) * 100).toFixed(2)) : 0;
 
   const coveredDims = new Set(
-    input.turns
+    input.turns.filter(t => t.speaker === "INTERVIEWER")
       .map((t) => t.rubricDimensionTag?.trim().toLowerCase())
       .filter((d): d is string => Boolean(d)),
   );

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CoreStateRow } from "../../core/shared/production_kernel";
+import { revision } from "../../core/review/access";
 
 export const INTERVIEWER_COACHING_FEATURE_ID = "R04-F50" as const;
 export const INTERVIEWER_COACHING_EVENT_TYPE =
@@ -9,7 +9,7 @@ export const INTERVIEWER_COACHING_EVENT_SOURCE =
 export const INTERVIEWER_COACHING_TABLE_NAME = "rj_interview_interviewer_coaching_f50" as const;
 export const POST_CALL_SLA_MS = 5000;
 
-export const DiarizedTurnSchema = z.object({
+export const DiarizedTurnSchema = z.strictObject({
   turnId: z.string().trim().min(1).max(120),
   speaker: z.enum(["INTERVIEWER", "CANDIDATE"]),
   durationSec: z.number().min(0).max(3600),
@@ -17,30 +17,22 @@ export const DiarizedTurnSchema = z.object({
   rubricDimensionTag: z.string().trim().max(120).optional(),
 });
 
-export const CreateInterviewerCoachingSchema = z.object({
-  interviewerId: z.string().trim().min(1).max(128),
+export const CreateInterviewerCoachingSchema = z.strictObject({
+  consent: z.literal(true),
   interviewSessionId: z.string().trim().min(1).max(128),
   expectedRubricDimensions: z.array(z.string().trim().min(1).max(120)).min(1).max(20),
   turns: z.array(DiarizedTurnSchema).min(1).max(500),
-  privateDigestOnly: z.boolean().default(true),
-  simulateDegraded: z.boolean().optional(),
+  privateDigestOnly: z.literal(true).default(true),
 });
 
-export const UpdateInterviewerCoachingSchema = z.object({
-  id: z.string().uuid(),
-  expectedVersion: z.number().int().positive(),
-  reviewerNotes: z.string().trim().max(1000).optional(),
-  simulateDegraded: z.boolean().optional(),
-});
-
-export const DeleteInterviewerCoachingSchema = z.object({
-  id: z.string().uuid(),
-});
-
+export const update = z.discriminatedUnion("action", [
+  z.strictObject({ ...revision, action: z.literal("note"), reviewerNotes: z.string().trim().min(1).max(1000) }),
+  z.strictObject({ ...revision, action: z.literal("withdraw") }),
+]);
+export type Edit = z.output<typeof update>;
+export type Setup = z.output<typeof CreateInterviewerCoachingSchema>;
+export type CreateInterviewerCoachingParsed = Setup & { interviewerId: string };
 export type DiarizedTurn = z.infer<typeof DiarizedTurnSchema>;
-export type CreateInterviewerCoachingInput = z.input<typeof CreateInterviewerCoachingSchema>;
-export type CreateInterviewerCoachingParsed = z.output<typeof CreateInterviewerCoachingSchema>;
-
 export interface FlaggedUtterance {
   turnId: string;
   flagType: "LEGAL_RISK_PROTECTED_CLASS" | "LEADING_QUESTION";
@@ -66,5 +58,3 @@ export interface InterviewerCoachingPayload {
   degradedMode: boolean;
   reviewerNotes: string | null;
 }
-
-export type InterviewerCoachingRow = CoreStateRow<InterviewerCoachingPayload>;
