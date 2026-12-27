@@ -1,135 +1,47 @@
-import {
-  computeHmacSha256Hex,
-  type CoreStateRepository,
-} from "../../core/shared/production_kernel";
-import { createSupabaseStateRepository } from "../../core/shared/supabase_state_repository";
-import {
-  INTERNAL_MOBILITY_TABLE_NAME,
-  REDACTED_BADGE_SENTINEL,
-  type CreateInternalMobilityParsed,
-  type InternalMobilityPayload,
-  type InternalMobilityRow,
-  type OpenInternalRole,
-  type SkillAssessment,
-  type ViewerRole,
-} from "./internal_mobility_workforce_skills_verification_schema";
+import { getValidatedSigningSecret } from "@/lib/server-auth-guard";
+import { computeHmacSha256Hex, timingSafeEqualHex } from "../../core/shared/production_kernel";
+import { check, requireAccess, requireAdmin, type Actor } from "../../core/review/access";
+import type { Setup, Edit, Claim, Mobility } from "./internal_mobility_workforce_skills_verification_schema";
 
-export function createInternalMobilitySupabaseRepository(): CoreStateRepository<InternalMobilityPayload> {
-  return createSupabaseStateRepository<InternalMobilityPayload>(INTERNAL_MOBILITY_TABLE_NAME);
+export function signature(claim: Claim, key = getValidatedSigningSecret()) {
+  return computeHmacSha256Hex({ purpose: "r19.internal-skill.v1", claim }, key);
 }
-
-export function computeSkillBadgeSignature(params: {
-  tenantId: string;
-  employeeId: string;
-  assessmentDomain: InternalMobilityPayload["assessmentDomain"];
-  certifiedSkills: string[];
-  overallReadinessPct: number;
-  badgeIssued: boolean;
-}): string {
-  const secret = process.env.INTERNAL_BADGE_SIGNING_SECRET ?? params.tenantId;
-  const canonicalPayload = JSON.stringify({
-    tenantId: params.tenantId,
-    employeeId: params.employeeId,
-    assessmentDomain: params.assessmentDomain,
-    certifiedSkills: params.certifiedSkills,
-    overallReadinessPct: params.overallReadinessPct,
-    badgeIssued: params.badgeIssued,
-  });
-  return computeHmacSha256Hex(canonicalPayload, secret);
+export function attest(input: Setup, actor: Actor): Mobility {
+  requireAdmin(actor);
+  requireAccess(![input.employeeId,input.manager].includes(actor.actorId));
+  return { ...input, issuer: actor.actorId, badge: null, shared: false, revoked: false };
 }
-
-function matchInternalRoles(
-  openInternalRoles: OpenInternalRole[],
-  certifiedSkills: string[],
-): OpenInternalRole[] {
-  const certifiedSet = new Set(certifiedSkills.map((skill) => skill.trim().toLowerCase()));
-  return openInternalRoles.filter((role) => {
-    if (role.requiredSkills.length === 0) {
-      return false;
-    }
-    let matchedCount = 0;
-    for (const required of role.requiredSkills) {
-      if (certifiedSet.has(required.trim().toLowerCase())) {
-        matchedCount += 1;
-      }
-    }
-    return matchedCount / role.requiredSkills.length >= 0.7;
-  });
-}
-
-function computeOverallReadinessPct(skillAssessments: SkillAssessment[]): number {
-  if (skillAssessments.length === 0) {
-    return 0;
+export function change(v: Mobility, edit: Edit, a: Actor): Mobility {
+  const issuer = a.actorId === v.issuer;
+  if (issuer) requireAdmin(a);
+  requireAccess(a.actorId === v.employeeId || (issuer && edit.action === "revoke"));
+  check(!v.revoked, "This assessment has been revoked.");
+  if (edit.action === "revoke") return { ...v, shared: false, revoked: true, badge: null, skillAssessments: [], openInternalRoles: [] };
+  if (edit.action === "accept") {
+    const skills = v.skillAssessments.filter(s => s.verifiedScore >= s.targetThreshold).map(s => s.skillName);
+    check(skills.length && !v.badge, "No new badge is available.");
+    const claim = { employee: v.employeeId, assessment: v.assessment, tenant: a.tenantId,
+      issuer: v.issuer, skills, issuedAt: new Date().toISOString() };
+    return { ...v, badge: { claim, signature: signature(claim) } };
   }
-  const total = skillAssessments.reduce((sum, item) => sum + item.verifiedScore, 0);
-  return Number((total / skillAssessments.length).toFixed(2));
+  check(v.badge, "Badge acceptance is required.");
+  return { ...v, shared: edit.action === "share" };
 }
 
-export function buildInternalMobilityPayload(
-  input: CreateInternalMobilityParsed,
-  tenantId: string,
-  degradedMode: boolean,
-): InternalMobilityPayload {
-  const certifiedSkills = input.skillAssessments
-    .filter((item) => item.verifiedScore >= item.targetThreshold)
-    .map((item) => item.skillName);
-
-  const skillGaps = input.skillAssessments
-    .filter((item) => item.verifiedScore < item.targetThreshold)
-    .map((item) => item.skillName);
-
-  const overallReadinessPct = computeOverallReadinessPct(input.skillAssessments);
-  const badgeIssued = certifiedSkills.length > 0 && !degradedMode;
-  const matchedInternalRoles = matchInternalRoles(input.openInternalRoles, certifiedSkills);
-
-  const signedSkillBadgeHex = computeSkillBadgeSignature({
-    tenantId,
-    employeeId: input.employeeId,
-    assessmentDomain: input.assessmentDomain,
-    certifiedSkills,
-    overallReadinessPct,
-    badgeIssued,
-  });
-
-  return {
-    employeeId: input.employeeId,
-    department: input.department,
-    assessmentDomain: input.assessmentDomain,
-    mobilityMode: degradedMode ? "OFFLINE_SKILL_SNAPSHOT_FALLBACK" : "LIVE_SKILLS_VERIFICATION",
-    skillAssessments: input.skillAssessments,
-    openInternalRoles: input.openInternalRoles,
-    certifiedSkills,
-    skillGaps,
-    overallReadinessPct,
-    badgeIssued,
-    signedSkillBadgeHex,
-    matchedInternalRoles,
-    managerOptInSharing: input.managerOptInSharing,
-    managerVisibilityRedacted: false,
-    degradedMode,
-    reviewerNotes: null,
-  };
-}
-
-export function applyManagerVisibilityRedaction(
-  row: InternalMobilityRow,
-  viewerRole?: ViewerRole,
-): InternalMobilityRow {
-  if (viewerRole !== "MANAGER" || row.payload_json.managerOptInSharing) {
-    return row;
+export function project(v: Mobility, a: Actor) {
+  const employee = a.actorId === v.employeeId;
+  if (!employee) requireAdmin(a);
+  if (a.actorId === v.issuer) return { assessment: v.assessment, revoked: v.revoked };
+  requireAccess(employee || (v.manager === a.actorId && v.shared && !!v.badge && !v.revoked));
+  if (v.badge) {
+    const { claim, signature: mac } = v.badge;
+    const previous = process.env.RJ_INTERVIEW_PREVIOUS_SIGNING_SECRET?.trim();
+    requireAccess(claim.tenant === a.tenantId && claim.employee === v.employeeId && claim.assessment === v.assessment &&
+      (timingSafeEqualHex(mac,signature(claim)) || !!(previous && previous.length >= 32 && timingSafeEqualHex(mac,signature(claim,previous)))));
   }
-
-  return {
-    ...row,
-    payload_json: {
-      ...row.payload_json,
-      skillAssessments: row.payload_json.skillAssessments.map((item) => ({
-        ...item,
-        verifiedScore: 0,
-      })),
-      skillGaps: [],
-      signedSkillBadgeHex: REDACTED_BADGE_SENTINEL,
-      managerVisibilityRedacted: true,
-    },
-  };
+  if (!employee) return { badge: v.badge };
+  const skills = new Set(v.badge?.claim.skills.map(s => s.toLowerCase()));
+  const matches = v.openInternalRoles.filter(role => role.requiredSkills.every(s => skills.has(s.toLowerCase())));
+  return { manager: v.manager, managerOptInSharing: v.shared, badge: v.badge, revoked: v.revoked,
+    assessments: v.skillAssessments, matches };
 }

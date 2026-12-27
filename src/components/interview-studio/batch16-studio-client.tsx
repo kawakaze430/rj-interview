@@ -11,30 +11,22 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     id: "R04-F76",
     label: "Internal Mobility & Skills Verification",
     endpoint: "/api/v2/rj_interview/internal-mobility-workforce-skills-verification",
-    sampleBody: {
-      employeeId: "emp-9042",
-      department: "Platform Engineering",
-      assessmentDomain: "AI_ENGINEERING",
-      skillAssessments: [
-        { skillName: "Distributed Systems", verifiedScore: 91, targetThreshold: 80 },
-        { skillName: "LLM Evaluation", verifiedScore: 86, targetThreshold: 75 },
+    sampleBody: {},
+    review: {
+      description: "An independent administrator attests the assessment. The employee controls badge issuance and sharing. The named manager can only read an active shared badge.",
+      fields: {
+        employeeId: { label: "Employee UUID" }, manager: { label: "Manager administrator UUID" },
+        assessment: { label: "Assessment revision UUID" },
+        skillAssessments: { label: "Assessed skills", type: "json", hint: '[{"skillName":"SQL","verifiedScore":80,"targetThreshold":70}]' },
+        openInternalRoles: { label: "Internal vacancies", type: "json", optional: true, hint: '[{"roleId":"data","requiredSkills":["SQL"]}]' },
+      },
+      actions: [
+        { label: "Accept my badge", action: "accept", fields: {} },
+        { label: "Share badge with my manager", action: "share", fields: {} },
+        { label: "Stop manager sharing", action: "hide", fields: {} },
+        { label: "Revoke badge", action: "revoke", fields: {} },
       ],
-      openInternalRoles: [
-        {
-          roleId: "role-staff-ai",
-          roleTitle: "Staff AI Platform Engineer",
-          requiredSkills: ["Distributed Systems", "LLM Evaluation"],
-        },
-      ],
-      managerOptInSharing: true,
-      simulateDegraded: false,
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
   {
     id: "R04-F77",
