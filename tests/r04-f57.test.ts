@@ -60,6 +60,7 @@ test("F57 R03 disallows wrong windows, suppresses rare questions and recommends 
     assert.throws(() => ingest(v,patch.parse({...feed,horizonDays:270-horizonDays}),admin));
     const study = ingest(v,patch.parse(feed),admin);
     const report = summary(study,admin);
+    assert.ok("result" in report);
     assert.equal(report.result?.statisticallySignificant,true);
     assert.deepEqual(report.questions?.map(r => [r.questionId,r.recommendation]),[[q,"REVIEW_FOR_PRUNING"]]);
     assert.throws(() => ingest(study,patch.parse(feed),admin));
