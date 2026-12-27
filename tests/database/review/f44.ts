@@ -5,7 +5,7 @@ import { user, type Scenario } from "../review-fixture";
 const create = { candidateSessionId: "room", expectedRounds: 5, roundIds: [] as string[], meetingStart: "" };
 const different = { ...create };
 export const scenario: Scenario = {
-  feature: 44, page: "assessment-ops", endpoint: "hiring-committee-calibration-consensus-room",
+  feature: 44, page: "assessments", endpoint: "hiring-committee-calibration-consensus-room",
   create, different,
   async prepare(origin, auth) {
     const endpoint = origin + "/api/v2/rj_interview/blind-pre-debrief-score-lock";

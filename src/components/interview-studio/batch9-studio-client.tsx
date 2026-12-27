@@ -103,6 +103,7 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     endpoint: "/api/v2/rj_interview/hiring-committee-calibration-consensus-room",
     sampleBody: {},
     review: {
+      refreshSeconds: 10,
       description: "Open a meeting from completed blind scorecards for the same session. The panel must be the same on every round. Each voter has one final vote.",
       fields: {
         candidateSessionId: { label: "Session reference" },
