@@ -13,7 +13,7 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     endpoint: "/api/v2/rj_interview/blind-pre-debrief-score-lock",
     sampleBody: {},
     review: {
-      description: "An administrator sets up the loop. Each reviewer can lock one score. Only reviewers who have submitted can see peer evidence before the debrief.",
+      description: "Use the session UUID to withhold existing and regenerated AI reports. A text reference is a standalone review. Each reviewer can lock one score. Only reviewers who have submitted can see peer evidence before the debrief.",
       fields: {
         candidateSessionId: { label: "Session reference" }, loopId: { label: "Loop reference" },
         interviewers: { label: "Reviewer IDs", type: "lines", hint: "One workspace user UUID per line. Include 2–15 reviewers and exclude the coordinator." },

@@ -60,3 +60,18 @@ test("workspace selection cannot grant an unrelated membership", async () => {
   });
   assert.equal(result.ok, false);
 });
+
+test("F71 each reviewer unlocks individually, the meeting unlocks only after the entire panel", () => {
+  const third = actor(207);
+  let state = openLoop({...input, interviewers:[...input.interviewers,third.actorId]},owner);
+  state = submit(state,score,first);
+  state = submit(state,{...score,rating:5},second);
+  assert.equal(applyBlindReadGate(state,first.actorId,owner.actorId).submissions?.[second.actorId].rating,5);
+  for (const p of [owner,third]) {
+    const v = applyBlindReadGate(state,p.actorId,owner.actorId);
+    assert.equal(v.debriefUnlocked,false);
+    assert.doesNotMatch(JSON.stringify(v),/hidden|submissions|aiCompositeScore/);
+  }
+  state = submit(state,score,third);
+  assert.equal(applyBlindReadGate(state,owner.actorId,owner.actorId).debriefUnlocked,true);
+});
