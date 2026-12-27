@@ -54,22 +54,21 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     id: "R04-F58",
     label: "Career-Ladder Mapper (L3–L8)",
     endpoint: "/api/v2/rj_interview/enterprise-career-ladder-leveling-mapper-l3-l8",
-    sampleBody: {
-      candidateSessionId: "sess-lvl-01",
-      track: "ENGINEERING",
-      targetLevel: "L6",
-      competencies: [
-        { competencyKey: "architecture", scorePct: 86, weight: 0.4 },
-        { competencyKey: "execution", scorePct: 82, weight: 0.35 },
-        { competencyKey: "leadership", scorePct: 79, weight: 0.25 },
-      ],
+    sampleBody: {},
+    review: {
+      description: "Use a frozen L3–L8 ladder, one scale per skill, and evidence from the same rubric version. An independent reviewer records the final label.",
+      fields: {
+        session: { label: "Session reference" }, track: { label: "Career track" },
+        target: { label: "Target level", choices: ["L3","L4","L5","L6","L7","L8"] },
+        reviewer: { label: "Independent reviewer UUID" }, revision: { label: "Ladder version", type: "number" },
+        skills: { label: "Skill scales", type: "json", hint: '[{"skill":"design","max":100,"bars":[0,55,67,77,85,93]}]' },
+        evidence: { label: "Rubric evidence", type: "json", hint: '[{"skill":"design","score":75,"source":"round-4","revision":1}]' },
+      },
+      actions: [{ label: "Record independent level", fields: {
+        level: { label: "Reviewer level", choices: ["L3","L4","L5","L6","L7","L8"] },
+        digest: { label: "Ladder digest" }, rationale: { label: "Rationale", type: "text" },
+      } }],
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
   {
     id: "R04-F59",

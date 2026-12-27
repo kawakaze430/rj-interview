@@ -1,98 +1,32 @@
-import {
-  computeSha256Hex,
-  type CoreStateRepository,
-} from "../../core/shared/production_kernel";
-import { createSupabaseStateRepository } from "../../core/shared/supabase_state_repository";
-import {
-  CAREER_LADDER_MAPPER_TABLE_NAME,
-  LEVEL_BAR_THRESHOLDS,
-  LEVEL_ORDER,
-  type CareerLadderMapPayload,
-  type CareerLevel,
-  type CompetencyEvaluation,
-  type CompetencyLevelBarGap,
-  type CreateCareerLadderMapParsed,
-} from "./enterprise_career_ladder_leveling_mapper_l3_l8_schema";
+import { requireAdmin, requireAccess, check, type Actor } from "../../core/review/access";
+import { computeSha256Hex } from "../../core/shared/production_kernel";
+import { levels, type Mapping, type Setup, type Edit } from "./enterprise_career_ladder_leveling_mapper_l3_l8_schema";
 
-export function createCareerLadderMapperSupabaseRepository(): CoreStateRepository<CareerLadderMapPayload> {
-  return createSupabaseStateRepository<CareerLadderMapPayload>(CAREER_LADDER_MAPPER_TABLE_NAME);
+export function freeze(input: Setup, a: Actor): Mapping {
+  requireAdmin(a);
+  requireAccess(input.reviewer !== a.actorId);
+  const digest = computeSha256Hex([a.tenantId, input.track, input.revision, input.skills]);
+  return { ...input, decision: null, digest };
 }
-
-export function mapScoreToCareerLevel(scorePct: number): CareerLevel {
-  if (scorePct >= 93) return "L8";
-  if (scorePct >= 85) return "L7";
-  if (scorePct >= 77) return "L6";
-  if (scorePct >= 67) return "L5";
-  if (scorePct >= 55) return "L4";
-  return "L3";
+export function decide(v: Mapping, edit: Edit, a: Actor): Mapping {
+  requireAccess(a.actorId === v.reviewer);
+  check(!v.decision && edit.digest === v.digest, "This ladder is stale or already reviewed.");
+  return { ...v, decision: { level: edit.level, rationale: edit.rationale } };
 }
-
-export function computeWeightedCompositeScore(competencies: CompetencyEvaluation[]): number {
-  let weightedSum = 0;
-  let totalWeight = 0;
-  for (const item of competencies) {
-    weightedSum += item.scorePct * item.weight;
-    totalWeight += item.weight;
-  }
-  if (totalWeight <= 0) return 0;
-  return Number((weightedSum / totalWeight).toFixed(2));
-}
-
-export function computeLevelBarGapByCompetency(
-  competencies: CompetencyEvaluation[],
-  targetLevel: CareerLevel,
-): CompetencyLevelBarGap[] {
-  const targetBarPct = LEVEL_BAR_THRESHOLDS[targetLevel];
-  return competencies.map((item) => {
-    const gapPct = Number((item.scorePct - targetBarPct).toFixed(2));
-    return {
-      competencyKey: item.competencyKey,
-      scorePct: item.scorePct,
-      weight: item.weight,
-      targetBarPct,
-      gapPct,
-      meetsTargetBar: item.scorePct >= targetBarPct,
-    };
+export function compare(v: Mapping) {
+  const target = levels.indexOf(v.target);
+  const comparisons = v.skills.map(s => {
+    const evidence = v.evidence.filter(e => e.skill === s.skill);
+    const scores = new Set(evidence.map(e => e.score));
+    const score = scores.size === 1 ? evidence[0].score : null;
+    return { skill: s.skill, max: s.max, score, bar: s.bars[target], gap: score === null ? null : score-s.bars[target],
+      source: evidence.map(e => e.source), issue: !scores.size ? "MISSING" : scores.size !== 1 ? "CONFLICT" : null };
   });
-}
-
-export function buildCareerLadderMapPayload(
-  input: CreateCareerLadderMapParsed,
-  tenantId: string,
-  degradedMode: boolean,
-): CareerLadderMapPayload {
-  const compositeScorePct = computeWeightedCompositeScore(input.competencies);
-  const recommendedLevel = mapScoreToCareerLevel(compositeScorePct);
-  const levelDeltaFromTarget = LEVEL_ORDER[recommendedLevel] - LEVEL_ORDER[input.targetLevel];
-  const downLevelRisk = levelDeltaFromTarget < 0;
-  const levelBarGapByCompetency = computeLevelBarGapByCompetency(
-    input.competencies,
-    input.targetLevel,
-  );
-
-  const matrixDigestSha256 = computeSha256Hex({
-    tenantId,
-    candidateSessionId: input.candidateSessionId,
-    track: input.track,
-    targetLevel: input.targetLevel,
-    recommendedLevel,
-    compositeScorePct,
-    levelBarGapByCompetency,
-  });
-
-  return {
-    candidateSessionId: input.candidateSessionId,
-    track: input.track,
-    targetLevel: input.targetLevel,
-    recommendedLevel,
-    mapperMode: degradedMode ? "RULE_TABLE_FALLBACK" : "WEIGHTED_COMPETENCY_MATRIX",
-    compositeScorePct,
-    levelDeltaFromTarget,
-    downLevelRisk,
-    competenciesEvaluatedCount: input.competencies.length,
-    levelBarGapByCompetency,
-    matrixDigestSha256,
-    degradedMode,
-    reviewerNotes: null,
-  };
+  // No averaging away a missing or below-bar competency.
+  const level = levels.filter((_,i) => comparisons.every((c,j) => c.score !== null && c.score >= v.skills[j].bars[i])).at(-1) ?? null;
+  const uncertain = !level || comparisons.some(c => c.gap !== null && Math.abs(c.gap) <= 0.02*c.max);
+  return { track: v.track, revision: v.revision, target: v.target, digest: v.digest, comparisons,
+    recommended: level, downLevelRisk: level ? levels.indexOf(level) < target : null,
+    needsManualReview: !v.decision && (uncertain || levels.indexOf(level!) !== target),
+    decision: v.decision, agreement: v.decision && level ? level === v.decision.level : null };
 }
