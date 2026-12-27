@@ -137,6 +137,12 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
       <div className="min-w-0 space-y-3">{rows.map(row => <details key={row.id} className="rounded-md border p-3">
         <summary className="cursor-pointer break-words">{row.title} · {row.status} · v{row.version}</summary>
         <code className="break-all text-xs">{row.id}</code>
+        {endpoint.endsWith("/interviewer-training-shadow-calibration-mode") &&
+          typeof row.payload_json.next === "object" && row.payload_json.next !== null &&
+          "id" in row.payload_json.next && typeof row.payload_json.next.id === "string" &&
+          <video controls preload="none" aria-label="Anonymized calibration recording"
+            src={endpoint + "/playback?" + new URLSearchParams({ id: row.id, mock: row.payload_json.next.id,
+              ...(workspace ? { workspace } : {}) })} />}
         {Array.isArray(row.payload_json.comparisons) && <table className="my-2 w-full text-sm">
           <caption>Evidence and target by competency</caption>
           <thead><tr><th>Skill</th><th>Observed</th><th>Target</th></tr></thead>

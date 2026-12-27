@@ -11,12 +11,25 @@ export const scenario: Scenario = {
     const { supabaseAdmin } = await import("@/lib/supabase/admin");
     const grant = async () => (await supabaseAdmin.rpc("rj_panel_eligible",
       { p_tenant: user(101), p_user: user(204), p_track: "engineering" })).data;
+    const changes = async () => {
+      const {data,error} = await supabaseAdmin.from("rj_panel_changes").select("trainee,track,valid_until")
+        .eq("workspace",user(101)).eq("trainee",user(204)).order("sequence");
+      assert.ifError(error);
+      return data ?? [];
+    };
+    assert.equal((await changes()).length,0);
     const submit = (i: number, status: number, ratings = gold) => call(204,"PATCH",status,
       { id, expectedVersion: i+1, action: "score", mockId: create.mocks[i].id, ratings });
     for (const i of [0,1,2]) await submit(i,200);
     assert.equal(await grant(),true);
+    const granted = await changes();
+    assert.equal(granted.length,1);
+    assert.ok(Date.parse(granted[0].valid_until)>Date.now());
     await submit(2,409);
     await submit(3,200,[4,3,2,1]);
     assert.equal(await grant(),false);
+    const history = await changes();
+    assert.equal(history.length,2);
+    assert.equal(history[1].valid_until,null);
   },
 };

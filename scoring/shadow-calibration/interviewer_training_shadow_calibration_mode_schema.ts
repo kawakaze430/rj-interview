@@ -2,7 +2,7 @@ import { z } from "zod";
 import { label, revision, uid } from "../../core/review/access";
 
 const ratings = z.array(z.number().int().min(1).max(4)).min(4).max(100);
-const mock = z.strictObject({ id: label, recording: label, gold: ratings.refine(v => new Set(v).size > 1) });
+const mock = z.strictObject({ id: label, recording: label.regex(/^[A-Za-z0-9_-]+$/), gold: ratings.refine(v => new Set(v).size > 1) });
 export const create = z.strictObject({ trainee: uid, track: label, mocks: z.array(mock).min(3).max(30) })
   .refine(v => new Set(v.mocks.map(m => m.id)).size === v.mocks.length &&
     new Set(v.mocks.map(m => m.recording)).size === v.mocks.length);
