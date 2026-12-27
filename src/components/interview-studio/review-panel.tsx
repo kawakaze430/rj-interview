@@ -7,6 +7,7 @@ type Spec = { label: string; type?: "number" | "json" | "lines" | "check" | "tex
 type Fields = Record<string, Spec>;
 export interface ReviewForm {
   description: string;
+  refreshSeconds?: number;
   fields: Fields;
   actions: { label: string; fields: Fields; action?: string }[];
 }
@@ -101,6 +102,13 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
     window.addEventListener("focus", reset);
     return () => { clearTimeout(timer); request.current?.abort(); window.removeEventListener("focus", reset); };
   }, [refresh]);
+  useEffect(() => {
+    if (!config.refreshSeconds || busy || error) return;
+    const timer = setInterval(() => {
+      if (!document.hidden && !document.activeElement?.closest("form")) void refresh();
+    }, config.refreshSeconds * 1000);
+    return () => clearInterval(timer);
+  }, [busy, error, refresh, config.refreshSeconds]);
   function submit(e: React.FormEvent<HTMLFormElement>, fields: Fields, row?: Row, action?: string) {
     e.preventDefault();
     try {
