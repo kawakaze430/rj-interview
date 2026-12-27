@@ -26,3 +26,18 @@ test("F54 independent signatures bind the current revision and all scheduled run
   assert.throws(() => transition(pack, { ...run, run: randomUUID() }, author));
   assert.throws(() => transition(pack, approve, signers[0]));
 });
+
+test("F54 live snapshots pin the target and record line changes, including removals", async () => {
+  const { differences } = await import("../compliance/pack-governance/assessment_pack_governance_legal_sign_off_adapter");
+  const id = randomUUID(), interviewId = randomUUID();
+  const bind = { id, interviewId, action: "bind" as const, expectedVersion: 1 };
+  const start = draft(setup,author);
+  assert.throws(() => transition(start,bind,signers[0],"fake"));
+  assert.throws(() => transition(start,bind,author));
+  const v = transition(start,bind,author,"rubric\nquestion");
+  assert.throws(() => transition(v,{ ...bind, interviewId:randomUUID() },author,"fake"));
+  const next = transition(v,{ ...bind, expectedVersion:2 },author,"rubric");
+  assert.notEqual(next.digest,v.digest);
+  assert.deepEqual(differences(next)[1].edits,[{ line:2,before:"question",after:null }]);
+  assert.throws(() => transition(next,{ ...bind,action:"revise",prompt:"manual" },author));
+});

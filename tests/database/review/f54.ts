@@ -7,16 +7,34 @@ export const scenario: Scenario = {
   feature: 54, page: "governance", endpoint: "assessment-pack-governance-legal-sign-off",
   create, different: { ...create, prompt: "revised" },
   async exercise(call,id) {
+    const { supabaseAdmin: db } = await import("@/lib/supabase/admin");
+    const projectId = randomUUID(), interviewId = randomUUID();
+    assert.ifError((await db.from("projects").insert({ id:projectId,organizationId:user(101) })).error);
+    assert.ifError((await db.from("interviews").insert({ id:interviewId,projectId,title:"Original",isActive:false })).error);
+    await call(201,"PATCH",200,{ id, expectedVersion:1, action:"bind",interviewId });
+    const publish = () => db.from("interviews").update({ isActive:true }).eq("id",interviewId);
+    const dispatch = () => db.from("sessions").insert({id:randomUUID(),interviewId});
+    assert.equal((await publish()).error?.code,"P0409");
+    assert.equal((await dispatch()).error?.code,"P0409");
     const { digest } = (await call(206,"GET",200,undefined,"?id=" + id)).payload_json;
-    await call(201,"PATCH",409,{ id, expectedVersion: 1, action: "publish" });
+    await call(201,"PATCH",409,{ id, expectedVersion: 2, action: "publish" });
     for (const n of [206,207,208]) {
-      await call(n,"PATCH",200,{ id, expectedVersion: n-205, action: "approve", digest });
+      await call(n,"PATCH",200,{ id, expectedVersion: n-204, action: "approve", digest });
     }
-    await call(201,"PATCH",409,{ id, expectedVersion: 3, action: "publish" });
-    const approved = await call(201,"PATCH",200,{ id, expectedVersion: 4, action: "publish" });
+    await call(201,"PATCH",409,{ id, expectedVersion: 4, action: "publish" });
+    const approved = await call(201,"PATCH",200,{ id, expectedVersion: 5, action: "publish" });
     assert.equal(approved.payload_json.published, true);
-    await call(201,"PATCH",200,{ id, expectedVersion: 5, action: "execute", digest, run: randomUUID() });
-    await call(206,"PATCH",200,{ id, expectedVersion: 6, action: "revoke" });
-    await call(201,"PATCH",409,{ id, expectedVersion: 7, action: "execute", digest, run: randomUUID() });
+    assert.ifError((await publish()).error);
+    assert.ifError((await dispatch()).error);
+    assert.equal((await db.from("interviews").update({title:"Changed"}).eq("id",interviewId)).error?.code,"P0409");
+    assert.equal((await db.from("questions").insert({id:randomUUID(),interviewId,text:"Changed"})).error?.code,"P0409");
+    const role = (role: string) => db.from("organization_members").update({role}).eq("userId",user(206));
+    assert.ifError((await role("MEMBER")).error);
+    try { assert.equal((await dispatch()).error?.code,"P0409"); }
+    finally { assert.ifError((await role("ADMIN")).error); }
+    await call(201,"PATCH",200,{ id, expectedVersion: 6, action: "execute", digest, run: randomUUID() });
+    await call(206,"PATCH",200,{ id, expectedVersion: 7, action: "revoke" });
+    assert.equal((await dispatch()).error?.code,"P0409");
+    await call(201,"PATCH",409,{ id, expectedVersion: 8, action: "execute", digest, run: randomUUID() });
   },
 };

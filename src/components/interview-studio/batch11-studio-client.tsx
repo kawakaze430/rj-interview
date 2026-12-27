@@ -103,13 +103,14 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     endpoint: "/api/v2/rj_interview/assessment-pack-governance-legal-sign-off",
     sampleBody: {},
     review: {
-      description: "The workspace owner assigns three independent administrators. Editing a pack invalidates all approvals and publication.",
+      description: "The workspace owner assigns three independent administrators. Capture an inactive interview to start live governance for the workspace. All live sessions then require an approved snapshot. Recapture after edits.",
       fields: {
         packKey: { label: "Pack name" }, prompt: { label: "Prompt or rubric", type: "text" },
         HR: { label: "HR administrator UUID" }, LEGAL: { label: "Legal administrator UUID" },
         BAR_RAISER: { label: "Bar raiser administrator UUID" },
       },
       actions: [
+        { label: "Capture live interview", action: "bind", fields: { interviewId: { label: "Interview UUID" } } },
         { label: "Approve current digest", action: "approve", fields: { digest: { label: "Reviewed digest" } } },
         { label: "Publish approved pack", action: "publish", fields: {} },
         { label: "Withdraw approval or publication", action: "revoke", fields: {} },
