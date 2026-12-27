@@ -1,178 +1,42 @@
-import {
-  computeSha256Hex,
-  type CoreStateRepository,
-} from "../../core/shared/production_kernel";
-import { createSupabaseStateRepository } from "../../core/shared/supabase_state_repository";
-import {
-  DRIFT_ALERT_MIN_SAMPLE_SIZE,
-  DRIFT_ALERT_STD_DEV_THRESHOLD,
-  LONGITUDINAL_CALIBRATION_TABLE_NAME,
-  QUESTION_FATIGUE_EXPOSURE_THRESHOLD,
-  type AnonymizedRubricVector,
-  type CreateLongitudinalCalibrationParsed,
-  type LongitudinalCalibrationPayload,
-} from "./longitudinal_talent_graph_outcome_calibration_schema";
+import { check, requireAdmin, type Actor } from "../../core/review/access";
+import { computeSha256Hex } from "../../core/shared/production_kernel";
+import type { Setup, Change, Cohort, Sample } from "./longitudinal_talent_graph_outcome_calibration_schema";
 
-const EMAIL_PII_PATTERN = /\S+@\S+\.\S+/;
-const SSN_PII_PATTERN = /\d{3}-\d{2}-\d{4}/;
-
-export function createLongitudinalCalibrationSupabaseRepository(): CoreStateRepository<LongitudinalCalibrationPayload> {
-  return createSupabaseStateRepository<LongitudinalCalibrationPayload>(
-    LONGITUDINAL_CALIBRATION_TABLE_NAME,
-  );
-}
-
-function roundTo(value: number, decimals: number): number {
-  const factor = 10 ** decimals;
-  return Number((Math.round(value * factor) / factor).toFixed(decimals));
-}
-
-function roundPct(numerator: number, denominator: number): number {
-  if (denominator <= 0) return 0;
-  return Number(((numerator / denominator) * 100).toFixed(2));
-}
-
-export interface SanitizedVectorResult {
-  anonymizedVectors: AnonymizedRubricVector[];
-  sanitizedPiiIdsCount: number;
-}
-
-export function sanitizeRubricVectorIds(
-  vectors: AnonymizedRubricVector[],
-): SanitizedVectorResult {
-  let sanitizedPiiIdsCount = 0;
-
-  const anonymizedVectors: AnonymizedRubricVector[] = vectors.map((vector) => {
-    const rawId = vector.anonymizedVectorId;
-    const matchesPii = EMAIL_PII_PATTERN.test(rawId) || SSN_PII_PATTERN.test(rawId);
-    if (!matchesPii) {
-      return vector;
-    }
-    sanitizedPiiIdsCount += 1;
-    const digest = computeSha256Hex({ rawId });
-    return {
-      ...vector,
-      anonymizedVectorId: `anon_${digest.slice(0, 12)}`,
+function apply(v: Cohort, batch: Setup["observations"], a: Actor) {
+  requireAdmin(a);
+  const members = { ...v.members };
+  for (const row of batch) {
+    const key = computeSha256Hex([a.tenantId,v.cohort,row.token]);
+    // A tombstone prevents old source snapshots from undoing an opt-out.
+    if (!row.consent) members[key] = null;
+    else if (members[key] !== null) members[key] = {
+      points: Math.round(row.score*100), passed: row.passed, fatigued: row.exposures >= 30,
     };
-  });
-
-  return { anonymizedVectors, sanitizedPiiIdsCount };
-}
-
-export interface LongitudinalCalibrationStats {
-  sampleSize: number;
-  currentMeanScore: number;
-  currentStdDev: number;
-  driftStandardDeviations: number;
-  driftAlertTriggered: boolean;
-  avgFunnelPassRatePct: number;
-  questionFatigueRatePct: number;
-  piiExposureCount: 0;
-  sanitizedPiiIdsCount: number;
-  anonymizedVectors: AnonymizedRubricVector[];
-}
-
-export function computeLongitudinalCalibrationStats(
-  input: CreateLongitudinalCalibrationParsed,
-): LongitudinalCalibrationStats {
-  const { anonymizedVectors, sanitizedPiiIdsCount } = sanitizeRubricVectorIds(
-    input.anonymizedRubricVectors,
-  );
-  const sampleSize = anonymizedVectors.length;
-
-  let rubricScoreSum = 0;
-  let funnelPassRateSum = 0;
-  let fatiguedVectorsCount = 0;
-
-  for (const vector of anonymizedVectors) {
-    rubricScoreSum += vector.meanRubricScore;
-    funnelPassRateSum += vector.funnelPassRatePct;
-    if (vector.questionExposureCount >= QUESTION_FATIGUE_EXPOSURE_THRESHOLD) {
-      fatiguedVectorsCount += 1;
-    }
   }
-
-  const rawMeanScore = sampleSize > 0 ? rubricScoreSum / sampleSize : 0;
-  let varianceSum = 0;
-  for (const vector of anonymizedVectors) {
-    const delta = vector.meanRubricScore - rawMeanScore;
-    varianceSum += delta * delta;
-  }
-
-  const currentMeanScore = roundTo(rawMeanScore, 4);
-  const currentStdDev = sampleSize > 0 ? roundTo(Math.sqrt(varianceSum / sampleSize), 4) : 0;
-  const driftStandardDeviations = Number(
-    (Math.abs(currentMeanScore - input.baselineMeanScore) / input.baselineStdDev).toFixed(4),
-  );
-  const driftAlertTriggered =
-    sampleSize >= DRIFT_ALERT_MIN_SAMPLE_SIZE &&
-    driftStandardDeviations > DRIFT_ALERT_STD_DEV_THRESHOLD;
-  const avgFunnelPassRatePct = sampleSize > 0 ? roundTo(funnelPassRateSum / sampleSize, 2) : 0;
-  const questionFatigueRatePct = roundPct(fatiguedVectorsCount, sampleSize);
-
-  return {
-    sampleSize,
-    currentMeanScore,
-    currentStdDev,
-    driftStandardDeviations,
-    driftAlertTriggered,
-    avgFunnelPassRatePct,
-    questionFatigueRatePct,
-    piiExposureCount: 0,
-    sanitizedPiiIdsCount,
-    anonymizedVectors,
-  };
+  check(Object.keys(members).length <= 5000, "Start a new cohort window.");
+  return { ...v, members };
 }
-
-export function buildLongitudinalCalibrationPayload(
-  input: CreateLongitudinalCalibrationParsed,
-  tenantId: string,
-  degradedMode: boolean,
-): LongitudinalCalibrationPayload {
-  const stats = computeLongitudinalCalibrationStats(input);
-  const calibrationMode: LongitudinalCalibrationPayload["calibrationMode"] = degradedMode
-    ? "SNAPSHOT_DRIFT_FALLBACK"
-    : "FULL_LONGITUDINAL_CALIBRATION_LOOP";
-
-  const calibrationDigestSha256 = computeSha256Hex({
-    tenantId,
-    cohortName: input.cohortName,
-    department: input.department,
-    geography: input.geography,
-    calibrationMode,
-    baselineMeanScore: input.baselineMeanScore,
-    baselineStdDev: input.baselineStdDev,
-    sampleSize: stats.sampleSize,
-    currentMeanScore: stats.currentMeanScore,
-    currentStdDev: stats.currentStdDev,
-    driftStandardDeviations: stats.driftStandardDeviations,
-    driftAlertTriggered: stats.driftAlertTriggered,
-    avgFunnelPassRatePct: stats.avgFunnelPassRatePct,
-    questionFatigueRatePct: stats.questionFatigueRatePct,
-    piiExposureCount: stats.piiExposureCount,
-    sanitizedPiiIdsCount: stats.sanitizedPiiIdsCount,
-    anonymizedVectors: stats.anonymizedVectors,
-  });
-
-  return {
-    cohortName: input.cohortName,
-    department: input.department,
-    geography: input.geography,
-    calibrationMode,
-    baselineMeanScore: input.baselineMeanScore,
-    baselineStdDev: input.baselineStdDev,
-    sampleSize: stats.sampleSize,
-    currentMeanScore: stats.currentMeanScore,
-    currentStdDev: stats.currentStdDev,
-    driftStandardDeviations: stats.driftStandardDeviations,
-    driftAlertTriggered: stats.driftAlertTriggered,
-    avgFunnelPassRatePct: stats.avgFunnelPassRatePct,
-    questionFatigueRatePct: stats.questionFatigueRatePct,
-    piiExposureCount: 0,
-    sanitizedPiiIdsCount: stats.sanitizedPiiIdsCount,
-    anonymizedVectors: stats.anonymizedVectors,
-    calibrationDigestSha256,
-    degradedMode,
-    reviewerNotes: null,
-  };
+export function start(input: Setup, a: Actor) {
+  const { observations, ...meta } = input;
+  return apply({ ...meta, revision: 1, members: {} }, observations, a);
+}
+export function update(v: Cohort, edit: Change, a: Actor) {
+  if (edit.action === "exclude") return apply(v,[{ token: edit.token, consent: false }],a);
+  check(edit.revision > v.revision && edit.baselineRevision === v.baselineRevision, "Stale or mismatched feed.");
+  return apply({ ...v, revision: edit.revision }, edit.observations,a);
+}
+export function metrics(v: Cohort, a: Actor) {
+  requireAdmin(a);
+  const samples = Object.values(v.members).filter((r): r is Sample => r !== null);
+  const n = samples.length;
+  if (n < 50) return { suppressed: true, revision: v.revision };
+  const sum = samples.reduce((s,r) => s + r.points,0);
+  const delta = sum - n*Math.round(v.baselineMean*100);
+  const denominator = n*Math.round(v.baselineSD*100);
+  // Cross multiplication keeps equality at 0.35 SD out of the alert set.
+  const drift = Math.abs(delta)*100 > 35*denominator;
+  const fraction = (key: "passed" | "fatigued") => samples.filter(r => r[key]).length/n;
+  return { suppressed: false, revision: v.revision, department: v.department, geography: v.geography,
+    baselineRevision: v.baselineRevision, sampleSize: n, mean: sum/(100*n),
+    driftSD: delta/denominator, driftAlert: drift, yieldRate: fraction("passed"), fatigueRate: fraction("fatigued") };
 }

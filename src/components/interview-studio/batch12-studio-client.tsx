@@ -32,44 +32,42 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     id: "R04-F57",
     label: "90/180-Day Predictive Validity",
     endpoint: "/api/v2/rj_interview/post-hire-90-180-day-predictive-validity-tracker",
-    sampleBody: {
-      rubricDimensionKey: "system_design_rigor",
-      horizonDays: 180,
-      cohortSamples: [
-        { anonymizedHireId: "h-1", interviewScore: 92, hrisPerformanceRating: 4.8 },
-        { anonymizedHireId: "h-2", interviewScore: 84, hrisPerformanceRating: 4.2 },
-        { anonymizedHireId: "h-3", interviewScore: 71, hrisPerformanceRating: 3.4 },
-        { anonymizedHireId: "h-4", interviewScore: 60, hrisPerformanceRating: 2.7 },
-        { anonymizedHireId: "h-5", interviewScore: 88, hrisPerformanceRating: 4.5 },
+    sampleBody: {},
+    review: {
+      description: "Freeze a consented rubric cohort, then join 90- or 180-day HRIS outcomes by opaque subject token. Results require at least 50 complete pairs.",
+      fields: {
+        cohort: { label: "Cohort UUID" }, rubricVersion: { label: "Rubric version UUID" }, dimension: { label: "Dimension code" },
+        horizonDays: { label: "Follow-up day", choices: ["90","180"], type: "number" },
+        interviews: { label: "Frozen interviews", type: "json", hint: 'List objects with a 64-character hex token, score from 0 to 100 and consent set to true.' },
+      },
+      actions: [
+        { label: "Import outcomes", action: "join", fields: {
+          version: { label: "HRIS revision", type: "number" }, rubricVersion: { label: "Rubric version UUID" },
+          outcomes: { label: "Outcome rows", type: "json", hint: "List objects with token, consent, day and rating (1–5 or null)." },
+        } },
+        { label: "Withdraw subject", action: "withdraw", fields: { token: { label: "Subject token" } } },
       ],
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
   {
     id: "R04-F58",
     label: "Career-Ladder Mapper (L3–L8)",
     endpoint: "/api/v2/rj_interview/enterprise-career-ladder-leveling-mapper-l3-l8",
-    sampleBody: {
-      candidateSessionId: "sess-lvl-01",
-      track: "ENGINEERING",
-      targetLevel: "L6",
-      competencies: [
-        { competencyKey: "architecture", scorePct: 86, weight: 0.4 },
-        { competencyKey: "execution", scorePct: 82, weight: 0.35 },
-        { competencyKey: "leadership", scorePct: 79, weight: 0.25 },
-      ],
+    sampleBody: {},
+    review: {
+      description: "Use a frozen L3–L8 ladder, one scale per skill, and evidence from the same rubric version. An independent reviewer records the final label.",
+      fields: {
+        session: { label: "Session reference" }, track: { label: "Career track" },
+        target: { label: "Target level", choices: ["L3","L4","L5","L6","L7","L8"] },
+        reviewer: { label: "Independent reviewer UUID" }, revision: { label: "Ladder version", type: "number" },
+        skills: { label: "Skill scales", type: "json", hint: '[{"skill":"design","max":100,"bars":[0,55,67,77,85,93]}]' },
+        evidence: { label: "Rubric evidence", type: "json", hint: '[{"skill":"design","score":75,"source":"round-4","revision":1}]' },
+      },
+      actions: [{ label: "Record independent level", fields: {
+        level: { label: "Reviewer level", choices: ["L3","L4","L5","L6","L7","L8"] },
+        digest: { label: "Ladder digest" }, rationale: { label: "Rationale", type: "text" },
+      } }],
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
   {
     id: "R04-F59",

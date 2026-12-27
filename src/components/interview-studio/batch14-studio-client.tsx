@@ -32,22 +32,17 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     id: "R04-F67",
     label: "IRT Adaptive Testing Engine",
     endpoint: "/api/v2/rj_interview/computerized-adaptive-testing-irt-engine",
-    sampleBody: {
-      candidateSessionId: "sess-irt-01",
-      fixedFormItemCount: 30,
-      responses: [
-        { itemId: "i1", difficultyB: 0.0, discriminationA: 1.6, guessingC: 0.2, correct: true },
-        { itemId: "i2", difficultyB: 0.8, discriminationA: 1.8, guessingC: 0.15, correct: true },
-        { itemId: "i3", difficultyB: 1.5, discriminationA: 2.0, guessingC: 0.1, correct: false },
-        { itemId: "i4", difficultyB: 1.1, discriminationA: 1.9, guessingC: 0.15, correct: true },
-      ],
+    sampleBody: {},
+    review: {
+      description: "An administrator assigns a versioned calibrated bank to a different participant. The participant sees one item at a time. Options are numbered from 1.",
+      fields: {
+        candidateSessionId: { label: "Session reference" }, participant: { label: "Participant UUID" },
+        bankRevision: { label: "Approved calibration reference" },
+        fixedFormItemCount: { label: "Fixed form length", type: "number" },
+        bank: { label: "Calibrated items", type: "json", hint: '[{"itemId":"1","prompt":"2+2?","options":["3","4"],"answer":2,"difficultyB":0,"discriminationA":1,"guessingC":0.2}]' },
+      },
+      actions: [{ label: "Submit answer", fields: { itemId: { label: "Current item ID" }, choice: { label: "Option number", type: "number" } } }],
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
   {
     id: "R04-F68",
