@@ -18,3 +18,7 @@ Add the guided form, a focused test under `tests/r04-fNN.test.ts` and a scenario
 ## Blind score lock
 
 An owner or administrator outside the panel creates a loop with 2–15 distinct active reviewer UUIDs. Each participant submits their own score and evidence exactly once. The database rejects changes to locked scores. Peer and AI values stay hidden from each reviewer until submission and from the coordinator until all submit. Only the label is searchable. The API accepts ordinary JSON requests and returns a single projected snapshot even if a client requests events. There is no open score stream to survive revocation. Use a new session for a repeat assessment.
+
+## Uniqueness and concurrent creation
+
+Apply `202612270079_review_concurrent_create.sql` after the review tables and before accepting requests. A table with both an idempotency key and a business key can hit either unique index first. The forward migration sends either collision to the same verified replay check. A replay must match the tenant, actor, original validated request, usage and event type. A new request key for an existing object is still a conflict. Rehearse this with concurrent identical requests, an incompatible key, a different request under the same key, and a ledger read. Preserve this migration during an application rollback.
