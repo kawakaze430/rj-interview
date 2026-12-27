@@ -97,7 +97,7 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
   useEffect(() => {
     setRows([]);
     const timer = setTimeout(() => void refresh(), 250);
-    const reset = () => { retry.current = null; setRows([]); void refresh(); };
+    const reset = () => { if (!document.hidden) { setRows([]); void refresh(); } };
     window.addEventListener("focus", reset);
     return () => { clearTimeout(timer); request.current?.abort(); window.removeEventListener("focus", reset); };
   }, [refresh]);

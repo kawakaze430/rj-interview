@@ -30,7 +30,7 @@ test("R04-F71 accepts only original submissions by real panelists", () => {
 });
 test("review signatures bind workspace, table, actor, revision and content through key rotation", () => {
   const previous = randomUUID();
-  const row: RecordRow<typeof input & { submissions: object }> = {
+  const row: RecordRow<ReturnType<typeof openLoop>> = {
     id: score.id, actor_id: owner.actorId, tenant_id: owner.tenantId, status: "PENDING", version: 1,
     updated_at: "", created_at: "", idempotency_key: "", audit_checksum: "",
     payload_json: { format: "review.v1", by: owner.actorId, role: "OWNER", label: "l", key: null,
