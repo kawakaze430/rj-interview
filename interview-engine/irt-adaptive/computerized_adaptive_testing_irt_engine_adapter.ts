@@ -1,24 +1,11 @@
-import {
-  computeSha256Hex,
-  type CoreStateRepository,
-} from "../../core/shared/production_kernel";
-import { createSupabaseStateRepository } from "../../core/shared/supabase_state_repository";
-import {
-  IRT_ADAPTIVE_TABLE_NAME,
-  IRT_PRECISION_TARGET_SE,
-  type CreateIrtAdaptiveTestParsed,
-  type IrtAdaptiveTestPayload,
-  type IrtItemResponse,
-} from "./computerized_adaptive_testing_irt_engine_schema";
+import { check, requireAccess, requireAdmin, type Actor } from "../../core/review/access";
+import { computeSha256Hex } from "../../core/shared/production_kernel";
+import type { Item, Setup, Session, Answer, IrtItemResponse } from "./computerized_adaptive_testing_irt_engine_schema";
 
 const THETA_MIN = -3.5;
 const THETA_MAX = 3.5;
 const QUADRATURE_POINTS = 29;
 const PROBABILITY_EPSILON = 1e-12;
-
-export function createIrtAdaptiveTestSupabaseRepository(): CoreStateRepository<IrtAdaptiveTestPayload> {
-  return createSupabaseStateRepository<IrtAdaptiveTestPayload>(IRT_ADAPTIVE_TABLE_NAME);
-}
 
 function buildNormalPriorGrid(): Array<{ theta: number; logPrior: number }> {
   const step = (THETA_MAX - THETA_MIN) / (QUADRATURE_POINTS - 1);
@@ -32,7 +19,7 @@ function buildNormalPriorGrid(): Array<{ theta: number; logPrior: number }> {
   return points;
 }
 
-function probability3PL(theta: number, item: IrtItemResponse): number {
+function probability3PL(theta: number, item: Pick<IrtItemResponse,"difficultyB" | "discriminationA" | "guessingC">): number {
   const z = -item.discriminationA * (theta - item.difficultyB);
   const logistic = 1 / (1 + Math.exp(z));
   const raw = item.guessingC + (1 - item.guessingC) * logistic;
@@ -79,48 +66,43 @@ export function estimateEapTheta3PL(responses: readonly IrtItemResponse[]): {
   }
 
   return {
-    theta: Number(meanTheta.toFixed(4)),
-    standardErrorTheta: Number(Math.sqrt(Math.max(0, varianceTheta)).toFixed(4)),
+    theta: meanTheta,
+    standardErrorTheta: Math.sqrt(Math.max(0, varianceTheta)),
   };
 }
 
-export function buildIrtAdaptiveTestPayload(
-  input: CreateIrtAdaptiveTestParsed,
-  tenantId: string,
-  degradedMode: boolean,
-): IrtAdaptiveTestPayload {
-  const administeredItemCount = input.responses.length;
-  const { theta, standardErrorTheta } = estimateEapTheta3PL(input.responses);
-  const precisionTargetMet = standardErrorTheta < IRT_PRECISION_TARGET_SE;
-  const itemSavingsPct = Number(
-    (((input.fixedFormItemCount - administeredItemCount) / input.fixedFormItemCount) * 100).toFixed(
-      2,
-    ),
-  );
-  const nextRecommendedDifficultyB = Number(theta.toFixed(2));
-
-  const irtDigestSha256 = computeSha256Hex({
-    tenantId,
-    candidateSessionId: input.candidateSessionId,
-    administeredItemCount,
-    theta,
-    standardErrorTheta,
-    precisionTargetMet,
-    degradedMode,
-  });
-
-  return {
-    candidateSessionId: input.candidateSessionId,
-    engineMode: degradedMode ? "FIXED_FORM_FALLBACK" : "IRT_3PL_EAP_ADAPTIVE",
-    fixedFormItemCount: input.fixedFormItemCount,
-    administeredItemCount,
-    theta,
-    standardErrorTheta,
-    precisionTargetMet,
-    itemSavingsPct,
-    nextRecommendedDifficultyB,
-    irtDigestSha256,
-    degradedMode,
-    reviewerNotes: null,
-  };
+export function information(item: Item, theta: number) {
+  const p = probability3PL(theta, item);
+  const derivative = item.discriminationA * (p - item.guessingC) * (1-p) / (1-item.guessingC);
+  return derivative ** 2 / (p * (1-p));
+}
+export function initialize(input: Setup, a: Actor): Session {
+  requireAdmin(a);
+  requireAccess(input.participant !== a.actorId);
+  return { ...input, bankDigest: computeSha256Hex([input.bankRevision, input.bank]), responses: [] };
+}
+export function progress(v: Session) {
+  const estimate = estimateEapTheta3PL(v.responses);
+  const exposed = new Set(v.responses.map(r => r.itemId));
+  const pool = v.bank.filter(i => !exposed.has(i.itemId));
+  const reason = estimate.standardErrorTheta < 0.30 ? "PRECISION" : !pool.length ? "EXHAUSTED" :
+    exposed.size >= v.fixedFormItemCount ? "LIMIT" : null;
+  const next = reason ? null : pool.reduce((best,i) =>
+    information(i,estimate.theta) > information(best,estimate.theta) ? i : best);
+  return { ...estimate, next, reason, count: exposed.size };
+}
+export function respond(v: Session, answer: Answer, a: Actor): Session {
+  requireAccess(v.participant === a.actorId);
+  const { next } = progress(v);
+  check(next && answer.itemId === next.itemId && answer.choice <= next.options.length, "Invalid or expired item.");
+  const { itemId, difficultyB, discriminationA, guessingC } = next;
+  return { ...v, responses: [...v.responses, { itemId, difficultyB, discriminationA, guessingC,
+    correct: next.answer === answer.choice }] };
+}
+export function snapshot(v: Session, a: Actor) {
+  const { next, count, theta, standardErrorTheta, reason } = progress(v);
+  return { model: "3PL-EAP-v1", bankRevision: v.bankRevision, bankDigest: v.bankDigest, count, reason,
+    next: next ? { itemId: next.itemId, prompt: next.prompt, options: next.options } : null,
+    ...(a.actorId !== v.participant || reason ? { theta, standardErrorTheta,
+      itemsSaved: reason === "PRECISION" ? v.fixedFormItemCount - count : null } : {}) };
 }
