@@ -51,34 +51,24 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     id: "R04-F78",
     label: "Longitudinal Talent-Graph Calibration",
     endpoint: "/api/v2/rj_interview/longitudinal-talent-graph-outcome-calibration",
-    sampleBody: {
-      cohortName: "Global-Backend-2026-Q4",
-      department: "Engineering",
-      geography: "EU-WEST",
-      baselineMeanScore: 76,
-      baselineStdDev: 8.5,
-      anonymizedRubricVectors: [
-        {
-          anonymizedVectorId: "vec-001",
-          meanRubricScore: 78,
-          funnelPassRatePct: 34,
-          questionExposureCount: 12,
-        },
-        {
-          anonymizedVectorId: "vec-002",
-          meanRubricScore: 74,
-          funnelPassRatePct: 31,
-          questionExposureCount: 18,
-        },
+    sampleBody: {},
+    review: {
+      description: "Compare consented, pseudonymous outcomes to a frozen baseline. Only aggregate results for at least 50 interviews are returned.",
+      fields: {
+        cohort: { label: "Cohort UUID" }, baselineRevision: { label: "Baseline revision UUID" },
+        department: { label: "Department code", hint: "D followed by three digits" },
+        geography: { label: "Region code", choices: ["APAC","EMEA","AMER"] },
+        baselineMean: { label: "Baseline mean", type: "number" }, baselineSD: { label: "Baseline standard deviation", type: "number" },
+        observations: { label: "Consented observations", type: "json", hint: "Each row needs a 64-character hex token, score, passed, exposures and consent." },
+      },
+      actions: [
+        { label: "Import backfill", action: "backfill", fields: {
+          revision: { label: "Feed revision", type: "number" }, baselineRevision: { label: "Baseline revision UUID" },
+          observations: { label: "Updated observations", type: "json" },
+        } },
+        { label: "Exclude participant", action: "exclude", fields: { token: { label: "Subject token" } } },
       ],
-      simulateDegraded: false,
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
   {
     id: "R04-F79",
