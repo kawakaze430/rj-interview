@@ -4,7 +4,7 @@ import type { Scenario } from "../review-fixture";
 const create = { consent: true, interviewSessionId: "session_50", expectedRubricDimensions: ["scale"],
   turns: [{ turnId: "1", speaker: "INTERVIEWER", utterance: "How old are you?", durationSec: 5 }] };
 export const scenario: Scenario = {
-  feature: 50, page: "enablement", endpoint: "human-interviewer-quality-coaching-analytics", create,
+  feature: 50, page: "labs", endpoint: "human-interviewer-quality-coaching-analytics", create,
   different: { ...create, interviewSessionId: "different" },
   async exercise(call, id) {
     assert.deepEqual(await call(204, "GET", 200), []);

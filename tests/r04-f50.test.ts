@@ -34,3 +34,22 @@ test("F50 denies forged owners, non-consensual processing and edits after withdr
   assert.deepEqual(view(erased, me), { withdrawn: true });
   assert.throws(() => revise(erased, edit, me));
 });
+
+test("Studio navigation maps all 80 labels to their mounted batches exactly once", async () => {
+  const { readFileSync } = await import("node:fs");
+  const ui = "src/components/interview-studio/";
+  const hub = readFileSync(ui + "interactive-studio-console.tsx","utf8");
+  const links = Array.from(hub.matchAll(/label: "[^"]*\(F(\d+)-F(\d+)\)", href: "([^"]+)"/g));
+  assert.equal(links.length,16);
+  const ids: number[] = [];
+  for (const [,lo,hi,href] of links) {
+    const page = readFileSync("src/app/(dashboard)" + href + "/page.tsx","utf8");
+    const batch = page.match(/<Batch(\d+)StudioClient/);
+    assert.ok(batch);
+    const source = readFileSync(ui + "batch" + batch[1] + "-studio-client.tsx","utf8");
+    const actual = Array.from(source.matchAll(/id:\s*["']R04-F(\d+)["']/g), m => Number(m[1]));
+    assert.deepEqual(actual, Array.from({ length: Number(hi)-Number(lo)+1 }, (_,i) => i+Number(lo)));
+    ids.push(...actual);
+  }
+  assert.deepEqual(ids, Array.from({ length: 80 }, (_,i) => i+1));
+});
