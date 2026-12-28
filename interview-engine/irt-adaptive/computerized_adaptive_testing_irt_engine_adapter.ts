@@ -1,5 +1,5 @@
 import { check, requireAccess, requireAdmin, type Actor } from "../../core/review/access";
-import { computeSha256Hex } from "../../core/shared/production_kernel";
+import { computeSha256Hex, computeHmacSha256Hex, timingSafeEqualHex } from "../../core/shared/production_kernel";
 import type { Item, Setup, Session, Answer, IrtItemResponse } from "./computerized_adaptive_testing_irt_engine_schema";
 
 const THETA_MIN = -3.5;
@@ -79,7 +79,15 @@ export function information(item: Item, theta: number) {
 export function initialize(input: Setup, a: Actor): Session {
   requireAdmin(a);
   requireAccess(input.participant !== a.actorId);
-  return { ...input, bankDigest: computeSha256Hex([input.bankRevision, input.bank]), responses: [] };
+  const bankDigest=computeSha256Hex([input.bankRevision,input.bank]);
+  if(!input.fixedForm) return {...input,bankDigest,responses:[]};
+  const {itemIds,signature}=input.fixedForm;
+  check(itemIds.length===input.fixedFormItemCount && new Set(itemIds).size===itemIds.length &&
+    itemIds.every(id=>input.bank.some(q=>q.itemId===id)),"Invalid fixed form.");
+  const key=process.env.RJ_IRT_CONTROL_KEY;
+  const control={purpose:"irt.control.v1",tenant:a.tenantId,bankDigest,itemIds};
+  requireAccess(!!key && key.length>=32 && timingSafeEqualHex(signature,computeHmacSha256Hex(control,key)));
+  return {...input,bankDigest,controlDigest:computeSha256Hex(control),responses:[]};
 }
 export function progress(v: Session) {
   const estimate = estimateEapTheta3PL(v.responses);
@@ -96,13 +104,19 @@ export function respond(v: Session, answer: Answer, a: Actor): Session {
   const { next } = progress(v);
   check(next && answer.itemId === next.itemId && answer.choice <= next.options.length, "Invalid or expired item.");
   const { itemId, difficultyB, discriminationA, guessingC } = next;
-  return { ...v, responses: [...v.responses, { itemId, difficultyB, discriminationA, guessingC,
+  const now=Date.now();
+  const updated:Session={...v,startedAt:v.startedAt??now, responses: [...v.responses, { itemId, difficultyB, discriminationA, guessingC,
     correct: next.answer === answer.choice }] };
+  if(progress(updated).reason) updated.finishedAt=now;
+  return updated;
 }
 export function snapshot(v: Session, a: Actor) {
   const { next, count, theta, standardErrorTheta, reason } = progress(v);
   return { model: "3PL-EAP-v1", bankRevision: v.bankRevision, bankDigest: v.bankDigest, count, reason,
     next: next ? { itemId: next.itemId, prompt: next.prompt, options: next.options } : null,
     ...(a.actorId !== v.participant || reason ? { theta, standardErrorTheta,
-      itemsSaved: reason === "PRECISION" ? v.fixedFormItemCount - count : null } : {}) };
+      controlDigest:v.controlDigest??null,
+      itemsSaved: reason === "PRECISION" && v.controlDigest ? v.fixedFormItemCount-count : null,
+      meetsBenchmark:reason && v.controlDigest ? reason==="PRECISION" && count*5<=v.fixedFormItemCount*3 : null,
+      responseSpanMs:v.startedAt && v.finishedAt ? v.finishedAt-v.startedAt : null } : {}) };
 }
