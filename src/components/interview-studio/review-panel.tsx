@@ -1,8 +1,9 @@
 "use client";
 
-import { CompetencyRadar } from "./competency-radar";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { StudioRecordSummary } from "./interactive-studio-console";
+
+import { CompetencyRadar } from "./competency-radar";
 
 type Spec = { label: string; type?: "number" | "json" | "lines" | "check" | "text"; hint?: string; optional?: boolean; choices?: string[] };
 type Fields = Record<string, Spec>;
@@ -138,9 +139,10 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
       <div className="min-w-0 space-y-3">{rows.map(row => <details key={row.id} className="rounded-md border p-3">
         <summary className="cursor-pointer break-words">{row.title} · {row.status} · v{row.version}</summary>
         <code className="break-all text-xs">{row.id}</code>
-        {Array.isArray(row.payload_json.comparisons) && <CompetencyRadar axes={row.payload_json.comparisons} />}
         {Array.isArray(row.payload_json.comparisons) && <table className="my-2 w-full text-sm">
-          <caption>Evidence and target by competency</caption>
+          <caption>Evidence and target by competency
+            <CompetencyRadar axes={row.payload_json.comparisons} />
+          </caption>
           <thead><tr><th>Skill</th><th>Observed</th><th>Target</th></tr></thead>
           <tbody>{row.payload_json.comparisons.map((c,index) => <tr key={c.skill}>
             <th scope="row">{index+1}. {c.skill}</th>

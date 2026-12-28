@@ -46,3 +46,16 @@ test("F58 blind labels, unambiguous evidence mapping and exact 88 percent gate",
   assert.equal(agreement([{...rows[0],evidence:[]}]).abstentions,1);
   assert.throws(()=>freeze({...mapped,r38:{signature:"0".repeat(64)}},actor(201,"OWNER")));
 });
+
+test("F58 signed mapping is scoped to the original workspace and evidence",async t=>{
+  const {computeHmacSha256Hex}=await import("../core/shared/production_kernel");
+  const admin=actor(201,"OWNER"),key=(await import("node:crypto")).randomUUID();
+  const old=process.env.RJ_R38_LADDER_KEY;
+  process.env.RJ_R38_LADDER_KEY=key;
+  t.after(()=>{if(old) process.env.RJ_R38_LADDER_KEY=old; else delete process.env.RJ_R38_LADDER_KEY;});
+  const signature=computeHmacSha256Hex({purpose:"ladder.v1",workspace:admin.tenantId,request:sample},key);
+  const request=create.parse({...sample,r38:{signature}});
+  assert.equal(compare(freeze(request,admin)).recommended,"L5");
+  assert.throws(()=>freeze({...request,session:"another"},admin));
+  assert.throws(()=>freeze(request,{...admin,tenantId:actor(205).actorId}));
+});
