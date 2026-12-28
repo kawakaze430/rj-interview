@@ -110,7 +110,7 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     endpoint: "/api/v2/rj_interview/human-interviewer-quality-coaching-analytics",
     sampleBody: {},
     review: {
-      description: "Review your own interview. Only the private digest is stored. Withdraw consent to erase its contents.",
+      description: "Review your own interview. Only your private digest is stored. Check the classifier source and elapsed time before relying on alerts. Withdraw consent to erase its contents.",
       fields: {
         interviewSessionId: { label: "Session reference" },
         expectedRubricDimensions: { label: "Rubric dimensions", type: "lines", hint: "One dimension per line" },

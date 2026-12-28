@@ -53,3 +53,38 @@ test("Studio navigation maps all 80 labels to their mounted batches exactly once
   }
   assert.deepEqual(ids, Array.from({ length: 80 }, (_,i) => i+1));
 });
+
+test("F50 audit paraphrases, benign controls, recall boundary and elapsed post-call deadline",async()=>{
+  const {evaluateAudit}=await import("../scoring/interviewer-coaching/classifier");
+  const prompts=["What is your marital status?","Can you tell me your birth year?","You’d agree with that, wouldn’t you?",
+    "What would you change?","Tell me about an incident."];
+  const state=analyze(workflow.create.parse({...input,turns:prompts.map((utterance,i)=>({
+    turnId:String(i),speaker:"INTERVIEWER",durationSec:1,utterance }))}),me);
+  assert.deepEqual(state.digest!.flaggedUtterances.map(f=>f.turnId),["0","1","2"]);
+  const rows=Array.from({length:20},(_,i)=>({ expected:true,flagged:i!==0,postCallMs:4999 }));
+  assert.equal(evaluateAudit(rows).passes,true);
+  assert.equal(evaluateAudit([...rows,{...rows[1],postCallMs:5000}]).passes,false);
+  assert.equal(evaluateAudit(rows.slice(0,19)).passes,false);
+  assert.equal(evaluateAudit([]).passes,false);
+});
+test("F50 signed feed, restricted transfer, strict R38 attribution and outage fallback", async()=>{
+  const {classify,verifyTranscript}=await import("../scoring/interviewer-coaching/classifier");
+  const {computeHmacSha256Hex}=await import("../core/shared/production_kernel");
+  const secret=(await import("node:crypto")).randomUUID();
+  const data={...workflow.create.parse(input),source:{provider:"R10" as const,allowR38:true,endedAt:Date.now()-6000}};
+  const signature=computeHmacSha256Hex({purpose:"coaching.v1",tenant:me.tenantId,reviewer:me.actorId,input:data},secret);
+  const payload={...data,source:{...data.source,signature}};
+  verifyTranscript(payload,me,secret);
+  assert.throws(()=>verifyTranscript(payload,actor(205),secret));
+  const audit=(index:number)=>classify(payload,me,async(_,init)=>{
+    assert.doesNotMatch(String(init?.body),/My kids|turnId|interviewSessionId/);
+    return Response.json({flags:[{index,kind:"LEADING_QUESTION"}]});
+  },"https://example.test/audit",secret,{run:async(_,op)=>op()});
+  const good=await audit(0);
+  assert.equal(good.classifier,"R38");
+  assert.equal(good.flags[0]?.turnId,"0");
+  assert.equal(analyze(payload,me,good).digest?.withinPostCallSla,false);
+  assert.equal((await audit(800)).classifier,"FALLBACK");
+  assert.equal((await classify(dataToLocal(),me)).classifier,"RULES");
+  function dataToLocal(){return workflow.create.parse(input);}
+});

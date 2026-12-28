@@ -10,14 +10,14 @@ import {
 } from "./human_interviewer_quality_coaching_analytics_schema";
 
 const LEGAL_RISK_PATTERNS: Array<{ rule: string; regex: RegExp }> = [
-  { rule: "marital_or_family_status", regex: /\b(married|spouse|husband|wife|pregnant|children|kids|family plans|childcare|planning a family|have a family|have any children)\b/i },
-  { rule: "age_or_graduation_year", regex: /\b(how old are you|what year did you graduate|your age|retirement plans|date of birth|when were you born|what year were you born)\b/i },
+  { rule: "marital_or_family_status", regex: /\b(marital status|single or married|expecting a baby|plan to have children|married|spouse|husband|wife|pregnant|children|kids|family plans|childcare|planning a family|have a family|have any children)\b/i },
+  { rule: "age_or_graduation_year", regex: /\b(how old are you|what year did you graduate|your age|retirement plans|birth year|year of birth|date of birth|when were you born|what year were you born)\b/i },
   { rule: "religion_or_national_origin", regex: /\b(what religion|church do you attend|where are you originally from|native language|citizenship status|religious|what country are you from|where were you born)\b/i },
   { rule: "disability_or_medical", regex: /\b(medical condition|disability|sick days|mental health|medication|health issues|medical history|physical limitations)\b/i },
 ];
 
 const LEADING_QUESTION_PATTERNS: Array<{ rule: string; regex: RegExp }> = [
-  { rule: "confirmation_bias_tag", regex: /\b(wouldn't you agree|don't you think|obviously you used|surely you would|you probably didn't|isn't it true|aren't you|am i right|you would agree|would you agree that|didn't you|surely you)\b/i },
+  { rule: "confirmation_bias_tag", regex: /\b(wouldn't you|don't you agree|correct me if i am wrong|isn't that right|wouldn't you agree|don't you think|obviously you used|surely you would|you probably didn't|isn't it true|aren't you|am i right|you would agree|would you agree that|didn't you|surely you)\b/i },
   { rule: "answer_presupposition", regex: /\b(isn't it true that|you agree that .* is best)\b/i },
 ];
 
@@ -51,6 +51,7 @@ export function buildInterviewerCoachingPayload(
   input: CreateInterviewerCoachingParsed,
   tenantId: string,
   degradedMode: boolean,
+  additional: FlaggedUtterance[] = [],
 ): InterviewerCoachingPayload {
   const startNs = process.hrtime.bigint();
   const interviewerSec = input.turns
@@ -79,6 +80,10 @@ export function buildInterviewerCoachingPayload(
   );
 
   const flaggedUtterances = degradedMode ? [] : auditInterviewerTurns(input.turns);
+  for (const flag of additional) {
+    if (!flaggedUtterances.some(f => f.turnId === flag.turnId && f.flagType === flag.flagType))
+      flaggedUtterances.push(flag);
+  }
   const legalRiskFlagsCount = flaggedUtterances.filter(
     (f) => f.flagType === "LEGAL_RISK_PROTECTED_CLASS",
   ).length;
