@@ -13,7 +13,7 @@ export const scenario: Scenario = {
     endpoint=origin+"/api/v2/rj_interview/interviewer-training-shadow-calibration-mode";
     reviewer=auth(204);admin=auth(201);
   },
-  async exercise(call,id) {
+  async exercise(call,id,page) {
     const panel=async(expected:boolean)=>{
       const headers={authorization:admin};
       const delivered=await fetch(endpoint+"/panel",{method:"POST",headers});
@@ -36,6 +36,18 @@ export const scenario: Scenario = {
     assert.equal(media.status,200);
     assert.equal(media.headers.get("content-type"),"video/mp4");
     await media.body?.cancel();
+    // Exercise the redirect target in Chromium, including codec and range handling.
+    const dimensions=await page.evaluate(async src=>{
+      const video=document.createElement("video");
+      video.muted=true;
+      video.src=src;
+      document.body.append(video);
+      try{
+        await video.play();
+        return [video.videoWidth,video.videoHeight];
+      }finally{video.pause();video.remove();}
+    },location.href);
+    assert.deepEqual(dimensions,[96,54]);
     const { supabaseAdmin } = await import("@/lib/supabase/admin");
     const grant = async () => (await supabaseAdmin.rpc("rj_panel_eligible",
       { p_tenant: user(101), p_user: user(204), p_track: "engineering" })).data;

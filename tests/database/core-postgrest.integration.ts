@@ -1,3 +1,4 @@
+import { calibrationClip } from "./calibration-clip";
 import { readdirSync } from "node:fs";
 import { exercise, user } from "./review-fixture";
 import assert from "node:assert/strict";
@@ -68,7 +69,13 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
       return;
     }
     if(path===vault+"?token="+mediaTicket && incoming.method==="GET"){
-      outgoing.writeHead(200,{"content-type":"video/mp4","cache-control":"no-store"}).end("fixture");
+      const size=calibrationClip.length;
+      const range=/^bytes=(\d+)-(\d*)$/.exec(incoming.headers.range??"");
+      const start=range?Number(range[1]):0,end=range?.[2]?Math.min(Number(range[2]),size-1):size-1;
+      if(start>end){outgoing.writeHead(416).end();return;}
+      outgoing.writeHead(range?206:200,{"content-type":"video/mp4","cache-control":"no-store",
+        "accept-ranges":"bytes","content-length":end-start+1,
+        ...(range?{"content-range":"bytes "+start+"-"+end+"/"+size}:{})}).end(calibrationClip.subarray(start,end+1));
       return;
     }
     if (!path?.startsWith("/rest/v1/")) {
