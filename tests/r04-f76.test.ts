@@ -33,3 +33,24 @@ test("F76 separate issuer, employee and manager with revocable sharing and no ke
     assert.throws(() => verifyBadge(v,employee,sig));
   } finally { process.env = env; }
 });
+
+test("F76 employee decisions require a session and signed R19 receipts distinguish removal",async()=>{
+  const {requireSession,sendBadge}=await import("../enterprise/internal-mobility/directory");
+  const {createHmac}=await import("node:crypto");
+  const a=actor(204);
+  assert.throws(()=>requireSession({...a,authMethod:"api_key"}));
+  const key=randomUUID(),item={workspace:a.tenantId,assessment:randomUUID(),sequence:2};
+  const seen:string[]=[];
+  const send:typeof fetch=async(_,options)=>{
+    const h=new Headers(options?.headers),raw=String(options?.body),msg=JSON.parse(raw);
+    assert.equal(h.get("X-R04-Signature"),createHmac("sha256",key).update(h.get("X-R04-Timestamp")+"."+raw).digest("hex"));
+    if(msg.action==="DELETE") assert.ok(!raw.includes(item.assessment)&&!raw.includes(a.actorId));
+    seen.push(msg.action);
+    return Response.json({id:h.get("Idempotency-Key")});
+  };
+  const url="https://example.test/graph";
+  await sendBadge(item,{badge:{employee:a.actorId}},url,key,send);
+  await sendBadge({...item,sequence:3},null,url,key,send);
+  assert.deepEqual(seen,["UPSERT","DELETE"]);
+  await assert.rejects(sendBadge(item,null,url,key,async()=>Response.json({id:"wrong"})));
+});

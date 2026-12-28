@@ -1,3 +1,4 @@
+import { mayRead } from "../../../../../../../enterprise/internal-mobility/directory";
 import { z } from "zod";
 import { authenticateServerRequest, noStoreJson } from "@/lib/server-auth-guard";
 import { persisted, readRows, uid } from "../../../../../../../core/review/access";
@@ -23,6 +24,7 @@ export async function POST(request: Request) {
     if (!auth.ok) return auth.response;
     const a = auth.principal;
     const [row] = await persisted(table, a, () => readRows<Mobility>(table,a,{ id: input.id, limit: 1 }));
+    await mayRead(row.payload_json.value,a);
     const claim = verifyBadge(row.payload_json.value, a, input.signature);
     return noStoreJson({ valid: true, claim, version: row.version });
   } catch (error) {

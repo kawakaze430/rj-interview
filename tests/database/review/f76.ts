@@ -12,8 +12,21 @@ export const scenario: Scenario = {
   async prepare(origin,auth) {
     endpoint = origin + "/api/v2/rj_interview/internal-mobility-workforce-skills-verification/verify";
     managerAuth = auth(206);
+    const {supabaseAdmin:db}=await import("@/lib/supabase/admin");
+    assert.ifError((await db.from("rj_mobility_sources").insert({workspace:user(101),assessment:create.assessment,
+      employee:create.employeeId,manager:create.manager,scores:create.skillAssessments,sso_verified:true,
+      vacancies:[],expires_at:new Date(Date.now()+3600000).toISOString()})).error);
   },
   async exercise(call,id) {
+    const {supabaseAdmin:db}=await import("@/lib/supabase/admin");
+    const grant=async()=> {
+      const {data,error}=await db.rpc("rj_shared_skill",{p_org:user(101),p_ref:create.assessment});
+      assert.ifError(error);
+      return data;
+    };
+    assert.equal(await grant(),null);
+    await call(201,"POST",409,{...create,manager:user(207)});
+    await call(201,"POST",409,{...create,skillAssessments:[{...create.skillAssessments[0],verifiedScore:100}]});
     const read = () => call(206,"GET",404,undefined,"?id=" + id);
     await read();
     await call(204,"PATCH",200,{ id, action: "accept", expectedVersion: 1 });
@@ -31,11 +44,21 @@ export const scenario: Scenario = {
       if (status !== 200) assert.ok(!("claim" in receipt));
     };
     await verify(signed.signature,200);
+    assert.equal((await grant()).badge.signature,signed.signature);
+    const changeManager=(n:number)=>db.from("rj_mobility_sources").update({manager:user(n)}).eq("assessment",create.assessment);
+    assert.ifError((await changeManager(207)).error);
+    await verify(signed.signature,403);
+    assert.equal(await grant(),null);
+    assert.ifError((await changeManager(206)).error);
     await verify("0".repeat(64),403);
     await call(206,"PATCH",403,{ id, action: "hide", expectedVersion: 3 });
     await call(204,"PATCH",200,{ id, action: "hide", expectedVersion: 3 });
     await read();
     await verify(signed.signature,404);
+    assert.equal(await grant(),null);
+    const events=await db.from("rj_skill_events").select("sequence").eq("assessment",create.assessment);
+    assert.ifError(events.error);
+    assert.ok((events.data?.length??0)>=2);
     await call(204,"PATCH",200,{ id, action: "revoke", expectedVersion: 4 });
     await read();
   },
