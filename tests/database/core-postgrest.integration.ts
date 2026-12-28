@@ -178,7 +178,8 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
       if (build.exitCode === null) build.kill("SIGTERM");
     }
     const child = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
-      env: serverEnv, stdio: ["ignore", "pipe", "pipe"],
+      env: {...serverEnv,...await (await import("./role-receiver")).roleReceiver(dashboard,serverEnv.NODE_EXTRA_CA_CERTS)},
+      stdio: ["ignore", "pipe", "pipe"],
     });
     // Do not print response bodies or token-bearing request headers.
     child.stdout?.on("data", chunk => process.stdout.write(chunk));
