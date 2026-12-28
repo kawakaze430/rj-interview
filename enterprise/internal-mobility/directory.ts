@@ -4,7 +4,11 @@ import { type Actor, check, requireAccess, requireAdmin, uid } from "../../core/
 import { computeSha256Hex, DomainError, TenantCircuitBreaker } from "../../core/shared/production_kernel";
 import { create,type Mobility,type Setup } from "./internal_mobility_workforce_skills_verification_schema";
 
-export function requireSession(a:Actor) { requireAccess(a.authMethod==="session"); }
+export function requireSession(a:Actor,provider=process.env.RJ_MOBILITY_SSO_PROVIDER) {
+  requireAccess(a.authMethod==="session");
+  if(provider!==undefined) requireAccess(!!provider.trim() && !["email","phone","anonymous"].includes(provider.trim()) &&
+    a.identityProvider===provider.trim());
+}
 
 export async function directory(a:Actor,assessment:string) {
   const {supabaseAdmin:db}=await import("@/lib/supabase/admin");

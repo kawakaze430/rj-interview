@@ -48,7 +48,9 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
     if (path === "/auth/v1/user" && incoming.method === "GET") {
       const valid = identities.get(incoming.headers.authorization ?? "");
       outgoing.writeHead(valid ? 200 : 401, { "content-type": "application/json" });
-      outgoing.end(JSON.stringify(valid ? { ...authUser, id: valid } : { message: "Invalid synthetic session" }));
+      const app_metadata=valid && [actorId,user(204),user(206)].includes(valid)
+        ? {provider:"sso:fixture",providers:["sso:fixture"]} : authUser.app_metadata;
+      outgoing.end(JSON.stringify(valid ? { ...authUser, app_metadata, id: valid } : { message: "Invalid synthetic session" }));
       return;
     }
     if (!path?.startsWith("/rest/v1/")) {
@@ -165,6 +167,7 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
     appOrigin = `http://127.0.0.1:${port}`;
     const serverEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1",
       NODE_OPTIONS: "--max-old-space-size=4096",
+      RJ_MOBILITY_SSO_PROVIDER:"sso:fixture",
       NEXT_PUBLIC_SUPABASE_URL: origin, NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
       RJ_INTERVIEW_SIGNING_SECRET: randomUUID(), GEMINI_API_KEY: "build-placeholder" };
     // Compile against the same synthetic fixture URL used by the browser, then serve the production build.

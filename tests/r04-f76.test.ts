@@ -54,3 +54,13 @@ test("F76 employee decisions require a session and signed R19 receipts distingui
   assert.deepEqual(seen,["UPSERT","DELETE"]);
   await assert.rejects(sendBadge(item,null,url,key,async()=>Response.json({id:"wrong"})));
 });
+
+test("F76 SSO mode binds a human session to the configured organization provider",async()=>{
+  const {requireSession}=await import("../enterprise/internal-mobility/directory");
+  const employee={...actor(204),identityProvider:"sso:workspace"};
+  requireSession(employee,"sso:workspace");
+  assert.throws(()=>requireSession(employee,"sso:other"));
+  assert.throws(()=>requireSession({...employee,identityProvider:"email"},"email"));
+  assert.throws(()=>requireSession({...employee,authMethod:"api_key"},"sso:workspace"));
+  assert.throws(()=>requireSession(actor(204),"sso:workspace"));
+});
