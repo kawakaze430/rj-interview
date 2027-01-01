@@ -102,3 +102,12 @@ BEGIN
   END IF;
 END $$;
 RESET ROLE;
+
+-- Disposable v1 contract for the live assessment and score controls.
+CREATE TABLE IF NOT EXISTS public.projects(id uuid PRIMARY KEY, "organizationId" uuid REFERENCES public.organizations ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS public.interviews(id uuid PRIMARY KEY,"projectId" uuid REFERENCES public.projects,
+  "isActive" boolean DEFAULT false,"assessmentCriteria" jsonb,title text);
+CREATE TABLE IF NOT EXISTS public.questions(id uuid PRIMARY KEY,"interviewId" uuid REFERENCES public.interviews,"text" text);
+CREATE TABLE IF NOT EXISTS public.sessions(id uuid PRIMARY KEY,"interviewId" uuid REFERENCES public.interviews,
+  summary text, insights jsonb, themes text[], sentiment jsonb);
+GRANT SELECT,INSERT,UPDATE,DELETE ON public.interviews,public.projects,public.questions,public.sessions TO service_role;
