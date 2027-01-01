@@ -158,7 +158,7 @@ export async function POST(req: Request) {
       insightsData.toneAnalysis = parsed.toneAnalysis;
     }
 
-    await supabaseAdmin
+    const { data: published, error: saveError } = await supabaseAdmin
       .from("sessions")
       .update({
         summary: String(parsed.summary ?? ""),
@@ -166,9 +166,14 @@ export async function POST(req: Request) {
         sentiment: parsed.sentiment ?? null,
         insights: insightsData,
       })
-      .eq("id", sessionId);
+      .eq("id", sessionId).select("insights").single();
 
-    return NextResponse.json(parsed);
+    if (saveError || !published) throw new Error("Could not persist session report.");
+    const headers = { "Cache-Control": "no-store" };
+    if (published.insights === null) {
+      return NextResponse.json({ error: "Scores remain hidden until debrief." }, { status: 409, headers });
+    }
+    return NextResponse.json(parsed, { headers });
   } catch (error) {
     log.error("Summary generation error:", error);
     return NextResponse.json(

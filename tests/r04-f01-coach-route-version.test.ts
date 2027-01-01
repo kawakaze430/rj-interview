@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createMockCoachRouteHandlers } from "../src/app/api/v2/rj_interview/ai-mock-interview-coach/route";
+import { createMockCoachRouteHandlers } from "../src/app/api/v2/rj_interview/ai-mock-interview-coach/handlers";
 import type { MockCoachPayload } from "../core/ai/ai_mock_interview_coach_schema";
 import { createMockAuthLookup, createMockCoreStateRepository, makeAuthRequest } from "./helpers/batch1-test-harness";
 

@@ -79,7 +79,7 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
   process.env.SUPABASE_ANON_KEY = "coach-fixture-anon-key";
   const { createMockCoachSupabaseRepository } = await import("../../core/ai/ai_mock_interview_coach_adapter");
   const { createMockCoachRouteHandlers } = await import(
-    "../../src/app/api/v2/rj_interview/ai-mock-interview-coach/route"
+    "../../src/app/api/v2/rj_interview/ai-mock-interview-coach/handlers"
   );
   const repository = createMockCoachSupabaseRepository();
   const apiKey = "dlv_synthetic_coach_postgrest";
