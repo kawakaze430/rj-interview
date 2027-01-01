@@ -69,6 +69,7 @@ function generateGroundedQuestions(
 }
 
 function computeAuditEntryHash(entry: {
+  payloadDigest?: string;
   sequence: number;
   prevHash: string;
   action: string;
@@ -79,6 +80,7 @@ function computeAuditEntryHash(entry: {
     prevHash: entry.prevHash,
     action: entry.action,
     recordedAt: entry.recordedAt,
+    ...(entry.payloadDigest !== undefined ? { payloadDigest: entry.payloadDigest } : {}),
   });
 }
 
@@ -87,7 +89,9 @@ function appendAuditLink(
   action: string,
   payloadDigest: string,
 ): AuditChainLink[] {
-  void payloadDigest;
+  if (chain.length && !verifyAuditChainIntegrity(chain)) {
+    throw new DomainError("INVALID_AUDIT_CHAIN", "Cannot extend an invalid audit chain.", 409);
+  }
   const prevHash = chain.length > 0 ? chain[chain.length - 1].entryHash : "0".repeat(64);
   const sequence = chain.length + 1;
   const recordedAt = new Date().toISOString();
@@ -95,11 +99,12 @@ function appendAuditLink(
     sequence,
     prevHash,
     action,
+    payloadDigest,
     recordedAt,
   });
   return [
     ...chain,
-    { sequence, prevHash, entryHash, action, recordedAt },
+    { sequence, prevHash, entryHash, action, payloadDigest, recordedAt },
   ];
 }
 
@@ -111,7 +116,10 @@ export function verifyAuditChainIntegrity(chain: AuditChainLink[]): boolean {
     if (entry.prevHash !== expectedPrev) return false;
     if (entry.sequence !== i + 1) return false;
     if (!/^[a-f0-9]{64}$/.test(entry.entryHash)) return false;
+    if (entry.payloadDigest !== undefined && !/^[a-f0-9]{64}$/.test(entry.payloadDigest)) return false;
+    if (i > 0 && chain[i - 1].payloadDigest !== undefined && entry.payloadDigest === undefined) return false;
     const expectedEntryHash = computeAuditEntryHash({
+      payloadDigest: entry.payloadDigest,
       sequence: entry.sequence,
       prevHash: entry.prevHash,
       action: entry.action,
@@ -142,10 +150,14 @@ export function evaluateQuestionBankPolicy(
         403,
       );
     }
+    const trustedKey = process.env.RJ_R19_PUBLIC_KEY_PEM?.trim();
+    if (!trustedKey || trustedKey !== input.ed25519PublicKeyPem.trim()) {
+      throw new DomainError("SIGNATURE_VERIFICATION_FAILED", "Unknown resume issuer.", 403);
+    }
     const valid = verifyEd25519Signature(
-      input.resumeDigestSha256,
+      { resumeDigestSha256: input.resumeDigestSha256.toLowerCase(), claims: input.claims },
       input.ed25519SignatureBase64,
-      input.ed25519PublicKeyPem,
+      trustedKey,
     );
     if (!valid) {
       throw new DomainError(
@@ -165,7 +177,8 @@ export function evaluateQuestionBankPolicy(
   const questions = generateGroundedQuestions(sanitizedClaims, targetRole, degradedMode);
 
   const payloadDigest = computeSha256Hex({
-    resumeDigestSha256: input.resumeDigestSha256,
+    resumeDigestSha256: input.resumeDigestSha256.toLowerCase(),
+    claims: sanitizedClaims, targetRole, policyRules: input.policyRules,
     evaluatedRuleOrder,
     questions,
     signatureVerified,
@@ -212,8 +225,10 @@ export function updateQuestionBankPolicy(
     : suppliedNote;
   const questions = generateGroundedQuestions(sanitizedClaims, targetRole, degradedMode);
 
+  const signatureVerified = existing.signatureVerified && input.claims === undefined;
   const payloadDigest = computeSha256Hex({
     resumeDigestSha256: existing.resumeDigestSha256,
+    claims: sanitizedClaims, policyRules, signatureVerified, targetRole,
     evaluatedRuleOrder,
     questions,
     reviewerApprovalNote: reviewerApprovalNote ?? "",
@@ -227,6 +242,7 @@ export function updateQuestionBankPolicy(
 
   const next: QuestionBankPayload = {
     ...existing,
+    signatureVerified,
     targetRole,
     claims: sanitizedClaims,
     policyRules,

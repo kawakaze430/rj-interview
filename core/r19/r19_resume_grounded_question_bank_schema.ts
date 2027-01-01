@@ -58,6 +58,7 @@ export interface GroundedInterviewQuestion {
 }
 
 export interface AuditChainLink {
+  payloadDigest?: string;
   sequence: number;
   prevHash: string;
   entryHash: string;

@@ -1,3 +1,5 @@
+import { generateKeyPairSync, sign } from "node:crypto";
+import { canonicalJson } from "../core/shared/production_kernel";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -49,5 +51,35 @@ test("invalid dependency graphs are rejected in primary and fallback", () => {
   const bad = { ...payload, policyRules: [{ ...payload.policyRules[0], dependsOn: ["grounding"] }] };
   for (const degraded of [false, true]) {
     assert.throws(() => evaluateQuestionBankPolicy(bad, degraded), { code: "DAG_CYCLE_DETECTED" });
+  }
+});
+
+test("binds signed claims to the configured issuer and invalidates edited claims", () => {
+  const saved = process.env.RJ_R19_PUBLIC_KEY_PEM;
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ type: "spki", format: "pem" }).toString();
+  const message = canonicalJson({ resumeDigestSha256: payload.resumeDigestSha256, claims: payload.claims });
+  const signed = { ...payload, ed25519PublicKeyPem: pem,
+    ed25519SignatureBase64: sign(null, Buffer.from(message), privateKey).toString("base64") };
+  try {
+    delete process.env.RJ_R19_PUBLIC_KEY_PEM;
+    assert.throws(() => evaluateQuestionBankPolicy(signed, false), { code: "SIGNATURE_VERIFICATION_FAILED" });
+    process.env.RJ_R19_PUBLIC_KEY_PEM = pem;
+    const bank = evaluateQuestionBankPolicy(signed, false);
+    assert.equal(bank.signatureVerified, true);
+    const claims = [{ ...payload.claims[0], excerpt: "A different project" }];
+    assert.throws(() => evaluateQuestionBankPolicy({ ...signed, claims }, false),
+      { code: "SIGNATURE_VERIFICATION_FAILED" });
+    const update = { id: "970a5979-bbc5-43d2-ad23-38d72822cc80", claims,
+      expectedVersion: 1, simulateDegraded: false };
+    const revised = updateQuestionBankPolicy(bank, update, false);
+    assert.equal(revised.signatureVerified, false);
+    assert.equal(verifyAuditChainIntegrity(revised.auditChain), true);
+    revised.auditChain[0].payloadDigest = "0".repeat(64);
+    assert.equal(verifyAuditChainIntegrity(revised.auditChain), false);
+    assert.throws(() => updateQuestionBankPolicy(revised, update, false), { code: "INVALID_AUDIT_CHAIN" });
+  } finally {
+    if (saved === undefined) delete process.env.RJ_R19_PUBLIC_KEY_PEM;
+    else process.env.RJ_R19_PUBLIC_KEY_PEM = saved;
   }
 });
