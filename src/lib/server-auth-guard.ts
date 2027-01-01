@@ -38,6 +38,7 @@ export interface AuthenticatedPrincipal {
   role: WorkspaceRole;
   permissions: readonly CorePermission[];
   authMethod: "api_key" | "session";
+  identityProvider?: string;
 }
 
 export interface ApiKeyRecord {
@@ -56,9 +57,18 @@ export interface AuthLookupPort {
   findApiKey(rawKey: string, keySha256: string): Promise<ApiKeyRecord | null>;
   touchApiKeyLastUsed(rawKey: string): Promise<void>;
   findPrimaryMembership(userId: string, workspaceId?: string, requireSingle?: boolean): Promise<MembershipRecord | null>;
-  getBearerUser?(token: string): Promise<{ id: string } | null>;
-  getSessionUser(): Promise<{ id: string } | null>;
+  getBearerUser?(token: string): Promise<{ id: string; identityProvider?: string } | null>;
+  getSessionUser(): Promise<{ id: string; identityProvider?: string } | null>;
   checkApiKeyRateLimit(keyFingerprint: string): Response | null;
+}
+
+// Only the server-verified Auth profile may identify its sole provider.
+// An email identity linked to an enterprise provider is not SSO-only.
+function verifiedIdentity(user:{id:string; app_metadata?:Record<string,unknown>}) {
+  const provider=user.app_metadata?.provider, providers=user.app_metadata?.providers;
+  if(typeof provider==="string" && Array.isArray(providers) && providers.length===1 && providers[0]===provider)
+    return {id:user.id,identityProvider:provider};
+  return {id:user.id};
 }
 
 function normalizeRole(role: string | null | undefined): WorkspaceRole {
@@ -164,13 +174,13 @@ export function createSupabaseAuthLookup(): AuthLookupPort {
       const { supabaseAdmin } = await import("@/lib/supabase/admin");
       const { data, error } = await supabaseAdmin.auth.getUser(token);
       if (error || !data.user?.id) return null;
-      return { id: data.user.id };
+      return verifiedIdentity(data.user);
     },
 
-    async getSessionUser(): Promise<{ id: string } | null> {
+    async getSessionUser(): Promise<{ id: string; identityProvider?: string } | null> {
       const { getAuthUser } = await import("@/lib/auth");
       const user = await getAuthUser();
-      return user?.id ? { id: user.id } : null;
+      return user?.id ? verifiedIdentity(user) : null;
     },
 
     checkApiKeyRateLimit(keyFingerprint: string): Response | null {
@@ -236,6 +246,7 @@ async function authenticate(request: Request, options: AuthenticateOptions): Pro
     ) };
   }
   let actorId: string | null = null;
+  let identityProvider:string|undefined;
   let authMethod: "api_key" | "session" = "session";
 
   if (suppliedApiKey) {
@@ -294,6 +305,7 @@ async function authenticate(request: Request, options: AuthenticateOptions): Pro
       : await lookup.getSessionUser();
     if (sessionUser?.id) {
       actorId = sessionUser.id;
+      identityProvider=sessionUser.identityProvider;
       authMethod = "session";
     }
   }
@@ -366,6 +378,7 @@ async function authenticate(request: Request, options: AuthenticateOptions): Pro
       role: membership.role,
       permissions,
       authMethod,
+      ...(identityProvider ? {identityProvider}:{}),
     },
   };
 }

@@ -13,16 +13,13 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     endpoint: "/api/v2/rj_interview/internal-mobility-workforce-skills-verification",
     sampleBody: {},
     review: {
-      description: "An independent administrator attests the assessment. The employee controls badge issuance and sharing. The named manager can only read an active shared badge.",
+      description: "Sign in through your organization. An administrator selects a verified assessment. The directory supplies scores, manager and open roles. The employee controls badge issuance and sharing. The named manager can only read an active shared badge.",
       fields: {
-        employeeId: { label: "Employee UUID" }, manager: { label: "Manager administrator UUID" },
-        assessment: { label: "Assessment revision UUID" },
-        skillAssessments: { label: "Assessed skills", type: "json", hint: '[{"skillName":"SQL","verifiedScore":80,"targetThreshold":70}]' },
-        openInternalRoles: { label: "Internal vacancies", type: "json", optional: true, hint: '[{"roleId":"data","requiredSkills":["SQL"]}]' },
+        assessment: {label:"Directory-verified assessment UUID"},
       },
       actions: [
         { label: "Accept my badge", action: "accept", fields: {} },
-        { label: "Share badge with my manager", action: "share", fields: {} },
+        { label: "Share with my manager and R19 skill graph", action: "share", fields: {} },
         { label: "Stop manager sharing", action: "hide", fields: {} },
         { label: "Revoke badge", action: "revoke", fields: {} },
       ],

@@ -59,9 +59,9 @@ export function routes<C, P extends { id: string; expectedVersion: number }, T>(
     requireAccess(payload_json.readers.includes(a.actorId));
     return { payload_json, status };
   }
-  function project(row: RecordRow<T>, a: Actor) {
+  async function project(row: RecordRow<T>, a: Actor) {
     const value = verify(table, row, a);
-    return render(row, spec.project(value, a, row));
+    return render(row, await spec.project(value, a, row));
   }
   async function handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -84,7 +84,7 @@ export function routes<C, P extends { id: string; expectedVersion: number }, T>(
       if (read) {
         const filter = query.parse(Object.fromEntries(params));
         const rows = await persisted(table, a, () => readRows<T>(table, a, filter));
-        const visible = rows.map(row => project(row, a));
+        const visible = await Promise.all(rows.map(row => project(row, a)));
         return noStoreJson(filter.id ? { data: visible[0] } : { data: visible, count: visible.length });
       }
       if (params.size) throw new DomainError("INVALID_QUERY", "Unexpected mutation parameter.", 400);
@@ -113,7 +113,7 @@ export function routes<C, P extends { id: string; expectedVersion: number }, T>(
         const next = document(value, a, before.actor_id);
         row = await persisted(table, a, () => commitChange(table, a, before, next.payload_json, next.status));
       }
-      const data = project(row, a);
+      const data = await project(row, a);
       // Events contain only a revision notification, never the stored document.
       const event = buildCloudEvent({ source: url.pathname, type: "studio." + feature + ".saved",
         subject: row.id, tenantId: a.tenantId, auditChecksum: row.audit_checksum, data: { id: row.id, version: row.version } });
