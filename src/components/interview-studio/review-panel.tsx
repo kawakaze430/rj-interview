@@ -8,6 +8,7 @@ type Fields = Record<string, Spec>;
 export interface ReviewForm {
   description: string;
   refreshSeconds?: number;
+  committee?: boolean;
   fields: Fields;
   actions: { label: string; fields: Fields; action?: string }[];
 }
@@ -44,6 +45,31 @@ function values(form: HTMLFormElement, fields: Fields) {
   return result;
 }
 
+interface EvidenceRound {
+  id: string;
+  loopId: string;
+  submissions: Record<string, { rating: number; evidenceQuotes: string[] }>;
+}
+
+function CommitteeEvidence({ rounds, endpoint, room, workspace }: {
+  rounds: EvidenceRound[]; endpoint: string; room: string; workspace: string;
+}) {
+  return <section aria-label="Committee evidence" className="space-y-4">
+    {rounds.map(round => <article key={round.id}>
+      <h3 className="font-semibold">{round.loopId}</h3>
+      {Object.entries(round.submissions).map(([person, entry]) => <div key={person}>
+        <p>{person} · {entry.rating}/5</p>
+        {entry.evidenceQuotes.map((quote, i) => {
+          const args = new URLSearchParams({ room, round: round.id, person, index: String(i) });
+          if (workspace) args.set("workspace",workspace);
+          return quote.startsWith("video:") ? <video key={i} controls preload="none" aria-label="Interview evidence"
+            src={endpoint + "/clip?" + args} /> : <blockquote key={i} className="whitespace-pre-wrap break-words">{quote}</blockquote>;
+        })}
+      </div>)}
+    </article>)}
+  </section>;
+}
+
 export function ReviewPanel({ endpoint, config }: { endpoint: string; config: ReviewForm }) {
   const [workspace, setWorkspace] = useState("");
   const [search, setSearch] = useState("");
@@ -53,7 +79,7 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
   const retry = useRef<{ body: string; key: string } | null>(null);
-  const refresh = useCallback(async (body?: string, patch = false) => {
+  const refresh = useCallback(async (body?: string, patch = false, seal = false) => {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -78,9 +104,9 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
     }
     try {
       if (body) {
-        const saved = await send(patch ? "PATCH" : "POST", body);
+        const saved = await send(seal ? "PUT" : patch ? "PATCH" : "POST", body);
         if (controller.signal.aborted) return;
-        setMessage(saved.replayed ? "Existing record restored." : "Saved revision " + saved.data.version + ".");
+        setMessage(seal ? "Plan sealed. Return at the cutoff to open the packet." : saved.replayed ? "Existing record restored." : "Saved revision " + saved.data.version + ".");
         if (!patch) retry.current = null;
       }
       if (search.trim()) params.set("q", search.trim());
@@ -114,7 +140,8 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
     try {
       const body = { ...values(e.currentTarget, fields), ...(row ? { id: row.id, expectedVersion: row.version } : {}),
         ...(action ? { action } : {}) };
-      void refresh(JSON.stringify(body), !!row);
+      const seal = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "seal";
+      void refresh(JSON.stringify(body), !!row, seal);
     } catch (e) { setError(e instanceof Error ? e.message : "Check the form."); }
   }
   const button = "rounded-md border px-3 py-2 text-sm font-medium hover:bg-muted disabled:opacity-50";
@@ -132,7 +159,8 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
     <div className="grid gap-6 md:grid-cols-2">
       <form key={workspace} className="space-y-3" aria-label="New record" onSubmit={e => submit(e, config.fields)}>
         <Inputs fields={config.fields} />
-        <button className={button} disabled={busy}>Create record</button>
+        {config.committee && <button value="seal" className={button} disabled={busy}>Seal meeting schedule</button>}
+        <button className={button} disabled={busy}>{config.committee ? "Open committee" : "Create record"}</button>
       </form>
       <div className="min-w-0 space-y-3">{rows.map(row => <details key={row.id} className="rounded-md border p-3">
         <summary className="cursor-pointer break-words">{row.title} · {row.status} · v{row.version}</summary>
@@ -146,6 +174,11 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
             <td><meter max={c.max} value={c.bar} /> {c.bar}</td>
           </tr>)}</tbody>
         </table>}
+        {config.committee && typeof row.payload_json.synthesis === "object" && row.payload_json.synthesis !== null &&
+          "summary" in row.payload_json.synthesis && typeof row.payload_json.synthesis.summary === "string" &&
+          <p aria-live="polite">{row.payload_json.synthesis.summary}</p>}
+        {config.committee && Array.isArray(row.payload_json.rounds) &&
+          <CommitteeEvidence rounds={row.payload_json.rounds} endpoint={endpoint} workspace={workspace} room={row.id} />}
         <pre className="my-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-3 text-xs">
           {JSON.stringify(row.payload_json, null, 2)}
         </pre>

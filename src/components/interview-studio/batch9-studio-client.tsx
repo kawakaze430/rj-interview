@@ -103,11 +103,11 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     endpoint: "/api/v2/rj_interview/hiring-committee-calibration-consensus-room",
     sampleBody: {},
     review: {
-      refreshSeconds: 10,
-      description: "Open a meeting from completed blind scorecards for the same session. The panel must be the same on every round. Each voter has one final vote.",
+      refreshSeconds: 2, committee: true,
+      description: "Seal all scheduled scorecards before the first score. Each round may have a different panel. After the cutoff, open the packet with the same details. Every reviewer joins the committee.",
       fields: {
         candidateSessionId: { label: "Session reference" },
-        roundIds: { label: "Locked scorecard IDs", type: "lines", hint: "One F71 record UUID per round" },
+        roundIds: { label: "Scheduled scorecard IDs", type: "lines", hint: "One F71 record UUID per round" },
         expectedRounds: { label: "Scheduled rounds", type: "number" },
         meetingStart: { label: "Meeting cutoff (UTC)", hint: "Use ISO 8601, for example 2026-12-20T12:00:00Z" },
       },

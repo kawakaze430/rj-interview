@@ -3,15 +3,17 @@ import { computeSha256Hex } from "../../core/shared/production_kernel";
 import { complete } from "../blind-score-lock/blind_pre_debrief_score_lock_adapter";
 import type { Setup, Round, Room, Vote } from "./hiring_committee_calibration_consensus_room_schema";
 
-export function freeze(input: Setup, rounds: Round[], now = Date.now()): Room {
+export function freeze(input: Setup, rounds: Round[], plan: { round_ids: string[]; cutoff: string }, now = Date.now()): Room {
   const cutoff = Date.parse(input.meetingStart);
+  check(Date.parse(plan.cutoff) === cutoff && plan.round_ids.length === rounds.length &&
+    plan.round_ids.every((id,i) => id === input.roundIds[i]), "The sealed schedule must match every round.");
   check(cutoff <= now && rounds.length === input.expectedRounds, "Meeting has not opened or rounds are missing.");
-  const voters = rounds[0].interviewers;
+  const voters = [...new Set(rounds.flatMap(r => r.interviewers))];
   for (const [i, r] of rounds.entries()) {
     check(r.id === input.roundIds[i] && r.candidateSessionId === input.candidateSessionId &&
-      complete(r) && r.interviewers.length === voters.length &&
-      voters.every(id => r.interviewers.includes(id) && Date.parse(r.submissions[id].submittedAt) <= cutoff),
-    "Every round must be locked by the same panel before the meeting.");
+      complete(r) &&
+      r.interviewers.every(id => Date.parse(r.submissions[id].submittedAt) <= cutoff),
+    "Every round must be locked by its panel before the meeting.");
   }
   return { candidateSessionId: input.candidateSessionId, cutoff: input.meetingStart, rounds, voters, votes: [] };
 }
