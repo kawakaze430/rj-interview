@@ -38,7 +38,8 @@ const FEATURES: readonly StudioFeatureConfig[] = [
       fields: {
         candidateSessionId: { label: "Session reference" }, participant: { label: "Participant UUID" },
         bankRevision: { label: "Approved calibration reference" },
-        fixedFormItemCount: { label: "Fixed form length", type: "number" },
+        fixedForm: {label:"Signed fixed control",type:"json",optional:true,hint:"Ordered itemIds and calibration signature"},
+        fixedFormItemCount: { label: "Item limit or signed form length", type: "number" },
         bank: { label: "Calibrated items", type: "json", hint: '[{"itemId":"1","prompt":"2+2?","options":["3","4"],"answer":2,"difficultyB":0,"discriminationA":1,"guessingC":0.2}]' },
       },
       actions: [{ label: "Submit answer", fields: { itemId: { label: "Current item ID" }, choice: { label: "Option number", type: "number" } } }],
