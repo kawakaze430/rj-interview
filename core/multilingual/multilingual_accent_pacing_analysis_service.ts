@@ -105,7 +105,8 @@ export class MultilingualAccentPacingService {
       const payload = analyzeMultilingualPacing(input);
       this.circuitBreaker.recordSuccess(tenantId);
       return { payload, status: "COMPLETED" };
-    } catch {
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
       this.circuitBreaker.recordFailure(tenantId);
       return {
         payload: analyzeMultilingualPacingFallback(input),
@@ -219,12 +220,13 @@ export class MultilingualAccentPacingService {
   async list(
     principal: AuthenticatedPrincipal,
     limit = 50,
+    filters?: Parameters<CoreStateRepository<never>["listByTenant"]>[2],
   ): Promise<CoreStateRow<AccentPacingPayload>[]> {
     this.enforceRateLimit(principal.tenantId);
     const safeLimit = Number.isFinite(limit)
       ? Math.min(Math.max(1, Math.trunc(limit)), 100)
       : 50;
-    return this.repository.listByTenant(principal.tenantId, safeLimit);
+    return this.repository.listByTenant(principal.tenantId, safeLimit, filters);
   }
 
   async getById(

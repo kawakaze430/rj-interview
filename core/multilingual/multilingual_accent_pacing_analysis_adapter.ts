@@ -1,5 +1,6 @@
 import {
   computeHmacSha256Hex,
+  DomainError,
   type CoreStateRepository,
 } from "../shared/production_kernel";
 import { createAtomicUsageStateRepository } from "../shared/supabase_state_repository";
@@ -271,8 +272,8 @@ function buildOptionalWebhookSignature(
     return undefined;
   }
   const secret = process.env.RJ_INTERVIEW_SIGNING_SECRET?.trim();
-  if (!secret) {
-    return undefined;
+  if (!secret || Buffer.byteLength(secret) < 32) {
+    throw new DomainError("SIGNING_UNAVAILABLE", "Webhook signing is not configured.", 503);
   }
 
   const signedAt = new Date().toISOString();

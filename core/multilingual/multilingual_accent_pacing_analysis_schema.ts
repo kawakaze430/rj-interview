@@ -23,7 +23,8 @@ export const HttpsWebhookUrlSchema = z
   .refine(
     (value) => {
       try {
-        return new URL(value).protocol === "https:";
+        const url = new URL(value);
+        return url.protocol === "https:" && !url.username && !url.password && !url.hash;
       } catch {
         return false;
       }
@@ -39,6 +40,10 @@ export const CreateAccentPacingSchema = z.object({
   pauseEvents: z.array(PauseEventSchema).max(2_000).optional(),
   webhookUrl: HttpsWebhookUrlSchema.optional(),
   simulateDegraded: z.boolean().optional(),
+}).refine((input) => input.pauseEvents?.every((pause) =>
+  pause.endMs <= input.durationSeconds * 1000) ?? true, {
+  path: ["pauseEvents"],
+  message: "Each pause must be within the recording.",
 });
 
 export const UpdateAccentPacingSchema = z
