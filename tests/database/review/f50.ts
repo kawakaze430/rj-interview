@@ -7,6 +7,8 @@ export const scenario: Scenario = {
   feature: 50, page: "labs", endpoint: "human-interviewer-quality-coaching-analytics", create,
   different: { ...create, interviewSessionId: "different" },
   async exercise(call, id) {
+    const bad = { ...create,source:{provider:"R10",endedAt:Date.now(),signature:"0".repeat(64),allowR38:true} };
+    await call(201,"POST",403,bad);
     assert.deepEqual(await call(204, "GET", 200), []);
     const change = { id, expectedVersion: 1, action: "note", reviewerNotes: "personal" };
     await call(204, "PATCH", 404, change);

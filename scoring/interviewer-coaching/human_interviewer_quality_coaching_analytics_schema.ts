@@ -19,6 +19,10 @@ export const DiarizedTurnSchema = z.strictObject({
 
 export const CreateInterviewerCoachingSchema = z.strictObject({
   consent: z.literal(true),
+  source: z.strictObject({
+    provider: z.enum(["R10","R27"]), endedAt: z.number().int().positive(),
+    allowR38: z.boolean(), signature: z.string().regex(/^[a-f0-9]{64}$/),
+  }).optional(),
   interviewSessionId: z.string().trim().min(1).max(128),
   expectedRubricDimensions: z.array(z.string().trim().min(1).max(120)).min(1).max(20),
   turns: z.array(DiarizedTurnSchema).min(1).max(500),
@@ -52,6 +56,8 @@ export interface InterviewerCoachingPayload {
   flaggedUtterances: FlaggedUtterance[];
   interviewerQualityScorePct: number;
   coachingDigestSummary: string;
+  classifier?: "RULES" | "R38" | "FALLBACK";
+  postCallMs?: number;
   analysisLatencyMs: number;
   withinPostCallSla: boolean;
   digestChecksumSha256: string;
