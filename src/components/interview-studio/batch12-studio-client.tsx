@@ -55,7 +55,7 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     endpoint: "/api/v2/rj_interview/enterprise-career-ladder-leveling-mapper-l3-l8",
     sampleBody: {},
     review: {
-      description: "Use a frozen L3–L8 ladder, one scale per skill, and evidence from the same rubric version. An independent reviewer records the final label.",
+      description: "Use a frozen L3–L8 ladder, one scale per skill, and evidence from the same rubric version. Record an independent level before viewing the recommendation. Provide three or more skills for radar comparison.",
       fields: {
         session: { label: "Session reference" }, track: { label: "Career track" },
         target: { label: "Target level", choices: ["L3","L4","L5","L6","L7","L8"] },

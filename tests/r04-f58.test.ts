@@ -25,3 +25,37 @@ test("F58 compares independent synthetic labels on both sides of every threshold
   });
   assert.equal(matches.length, labels.length);
 });
+
+test("F58 blind labels, unambiguous evidence mapping and exact 88 percent gate",async()=>{
+  const {agreement,projection}=await import("../scoring/career-ladder-mapper/enterprise_career_ladder_leveling_mapper_l3_l8_adapter");
+  const mapped=create.parse({...sample,skills:[{...skill,rubricTags:["systems"]}],
+    evidence:[{...sample.evidence[0],skill:"systems"}]});
+  const v=freeze(mapped,actor(201,"OWNER"));
+  assert.equal(compare(v).recommended,"L5");
+  assert.equal("target" in projection(v,reviewer),false);
+  assert.equal("recommended" in projection(v,reviewer),false);
+  assert.equal(create.safeParse({...mapped,skills:[...mapped.skills,{...skill,skill:"systems"}]}).success,false);
+  const rows=Array.from({length:25},(_,i)=>decide({...v,session:String(i)},{
+    id:"x",expectedVersion:1,digest:v.digest,level:i<22?"L5":"L6",rationale:"independent"
+  },reviewer));
+  assert.equal(agreement(rows).meetsTarget,true);
+  assert.equal(agreement(rows.slice(1)).meetsTarget,false);
+  assert.equal(agreement([...rows,v]).rate,null);
+  assert.throws(()=>agreement([rows[0],rows[0]]));
+  assert.throws(()=>agreement([rows[0],{...rows[1],digest:"foreign"}]));
+  assert.equal(agreement([{...rows[0],evidence:[]}]).abstentions,1);
+  assert.throws(()=>freeze({...mapped,r38:{signature:"0".repeat(64)}},actor(201,"OWNER")));
+});
+
+test("F58 signed mapping is scoped to the original workspace and evidence",async t=>{
+  const {computeHmacSha256Hex}=await import("../core/shared/production_kernel");
+  const admin=actor(201,"OWNER"),key=(await import("node:crypto")).randomUUID();
+  const old=process.env.RJ_R38_LADDER_KEY;
+  process.env.RJ_R38_LADDER_KEY=key;
+  t.after(()=>{if(old) process.env.RJ_R38_LADDER_KEY=old; else delete process.env.RJ_R38_LADDER_KEY;});
+  const signature=computeHmacSha256Hex({purpose:"ladder.v1",workspace:admin.tenantId,request:sample},key);
+  const request=create.parse({...sample,r38:{signature}});
+  assert.equal(compare(freeze(request,admin)).recommended,"L5");
+  assert.throws(()=>freeze({...request,session:"another"},admin));
+  assert.throws(()=>freeze(request,{...admin,tenantId:actor(205).actorId}));
+});

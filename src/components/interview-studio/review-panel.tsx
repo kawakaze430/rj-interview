@@ -4,6 +4,8 @@ import { CohortComparison } from "./cohort-comparison";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { StudioRecordSummary } from "./interactive-studio-console";
 
+import { CompetencyRadar } from "./competency-radar";
+
 type Spec = { label: string; type?: "number" | "json" | "lines" | "check" | "text"; hint?: string; optional?: boolean; choices?: string[] };
 type Fields = Record<string, Spec>;
 export interface ReviewForm {
@@ -175,10 +177,12 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
             src={endpoint + "/playback?" + new URLSearchParams({ id: row.id, mock: row.payload_json.next.id,
               ...(workspace ? { workspace } : {}) })} />}
         {Array.isArray(row.payload_json.comparisons) && <table className="my-2 w-full text-sm">
-          <caption>Evidence and target by competency</caption>
+          <caption>Evidence and target by competency
+            <CompetencyRadar axes={row.payload_json.comparisons} />
+          </caption>
           <thead><tr><th>Skill</th><th>Observed</th><th>Target</th></tr></thead>
-          <tbody>{row.payload_json.comparisons.map(c => <tr key={c.skill}>
-            <th scope="row">{c.skill}</th>
+          <tbody>{row.payload_json.comparisons.map((c,index) => <tr key={c.skill}>
+            <th scope="row">{index+1}. {c.skill}</th>
             <td>{c.score == null ? c.issue : <><meter max={c.max} value={c.score} /> {c.score}</>}</td>
             <td><meter max={c.max} value={c.bar} /> {c.bar}</td>
           </tr>)}</tbody>

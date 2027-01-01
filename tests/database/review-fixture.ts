@@ -102,6 +102,14 @@ export async function exercise(s: Scenario, page: Page, origin: string, identiti
     assert.ok(elapsed < 400, "Five-round packet render took " + elapsed + "ms");
   } else await record.locator("summary").click();
   await record.locator("pre").waitFor();
+  if(s.feature===58){
+    await record.getByRole("img",{name:/Evidence and target/}).waitFor();
+    assert.equal(await record.locator("svg circle").count(),3);
+    const response=await page.request.post(endpoint+"/agreement",{ data:{ ids:[id] },
+      headers:{Authorization:auth(201)} });
+    assert.equal(response.status(),200);
+    assert.equal((await response.json()).data.rate,1);
+  }
   assert.ok((await record.locator("pre").innerText()).length > 2);
   await page.reload();
   await page.getByRole("button", { name: new RegExp("^" + feature + ":") }).click();
