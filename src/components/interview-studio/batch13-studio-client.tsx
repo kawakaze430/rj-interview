@@ -97,21 +97,19 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     id: "R04-F65",
     label: "Shadow-Calibration Training",
     endpoint: "/api/v2/rj_interview/interviewer-training-shadow-calibration-mode",
-    sampleBody: {
-      traineeInterviewerId: "int-ready-02",
-      roleTrack: "ENGINEERING",
-      mockEvaluations: [
-        { mockSessionId: "m1", traineeScorePct: 88, goldBarRaiserScorePct: 86, traineeDecision: "STRONG_HIRE", goldDecision: "STRONG_HIRE" },
-        { mockSessionId: "m2", traineeScorePct: 74, goldBarRaiserScorePct: 76, traineeDecision: "HIRE", goldDecision: "HIRE" },
-        { mockSessionId: "m3", traineeScorePct: 45, goldBarRaiserScorePct: 42, traineeDecision: "NO_HIRE", goldDecision: "NO_HIRE" },
+    sampleBody: {},
+    review: {
+      description: "An administrator assigns anonymized recordings and hidden benchmark ratings. The trainee scores one mock at a time. Three consecutive qualifying mocks grant a 30-day panel role.",
+      fields: {
+        trainee: { label: "Trainee UUID" }, track: { label: "Role track" },
+        mocks: { label: "Calibration recordings", type: "json", hint: 'Provide 3 or more objects like {"id":"m1","recording":"opaque-reference","gold":[1,2,3,4]} inside an array.' },
+      },
+      actions: [
+        { label: "Submit my ratings", action: "score", fields: { mockId: { label: "Mock reference" }, ratings: { label: "My ratings (1–4)", type: "json", hint: "[1,2,3,4]" } } },
+        { label: "Assign reassessment", action: "assign", fields: { mock: { label: "New recording with benchmark", type: "json" } } },
+        { label: "Revoke panel role", action: "revoke", fields: {} },
       ],
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
 ];
 

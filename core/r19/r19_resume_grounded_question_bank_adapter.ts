@@ -5,7 +5,7 @@ import {
   verifyEd25519Signature,
   type CoreStateRepository,
 } from "../shared/production_kernel";
-import { createSupabaseStateRepository } from "../shared/supabase_state_repository";
+import { createAtomicUsageStateRepository } from "../shared/supabase_state_repository";
 import type {
   AuditChainLink,
   CreateQuestionBankInput,
@@ -16,7 +16,7 @@ import type {
 } from "./r19_resume_grounded_question_bank_schema";
 
 export function createQuestionBankSupabaseRepository(): CoreStateRepository<QuestionBankPayload> {
-  return createSupabaseStateRepository<QuestionBankPayload>(
+  return createAtomicUsageStateRepository<QuestionBankPayload>(
     "rj_interview_core_f05_state_f05",
   );
 }

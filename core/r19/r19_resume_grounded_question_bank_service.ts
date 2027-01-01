@@ -1,3 +1,4 @@
+import type { AtomicUsageStateRepository } from "../shared/supabase_state_repository";
 import crypto from "node:crypto";
 import type { AuthenticatedPrincipal } from "@/lib/server-auth-guard";
 import {
@@ -59,11 +60,15 @@ export class R19ResumeGroundedQuestionBankService {
       );
     }
 
-    const existing = await this.deps.repository.findByIdempotencyKey(
+    const repository = this.deps.repository as CoreStateRepository<QuestionBankPayload> & Partial<AtomicUsageStateRepository<QuestionBankPayload>>;
+    const existing = repository.insertWithUsage ? null : await repository.findByIdempotencyKey(
       principal.tenantId,
       idempotencyKey,
     );
     if (existing) {
+      if (existing.actor_id !== principal.actorId) {
+        throw new DomainError("IDEMPOTENCY_CONFLICT", "Request key already used.", 409);
+      }
       return {
         record: existing,
         event: buildCloudEvent({
@@ -96,7 +101,7 @@ export class R19ResumeGroundedQuestionBankService {
       payload,
     });
 
-    const record = await this.deps.repository.insert({
+    const state: Parameters<CoreStateRepository<QuestionBankPayload>["insert"]>[0] = {
       id,
       tenant_id: principal.tenantId,
       actor_id: principal.actorId,
@@ -104,17 +109,25 @@ export class R19ResumeGroundedQuestionBankService {
       status: degraded ? "DEGRADED" : "COMPLETED",
       payload_json: payload,
       audit_checksum: auditChecksum,
-    });
-
-    await this.deps.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: "R04-F05",
-      resource_id: record.id,
-      units_consumed: 1,
-      event_type: F05_EVENT_TYPE,
-      audit_checksum: auditChecksum,
-    });
+    };
+    const commit = repository.insertWithUsage
+      ? await repository.insertWithUsage(state, {
+          units: 1, eventType: F05_EVENT_TYPE,
+          requestFingerprint: computeSha256Hex({ actor: principal.actorId, input: input }),
+        })
+      : null;
+    const record = commit ? commit.row : await repository.insert(state);
+    if (!commit) {
+      await this.deps.repository.recordUsage({
+        tenant_id: principal.tenantId,
+        actor_id: principal.actorId,
+        feature_id: "R04-F05",
+        resource_id: record.id,
+        units_consumed: 1,
+        event_type: F05_EVENT_TYPE,
+        audit_checksum: auditChecksum,
+      });
+    }
 
     return {
       record,
@@ -123,10 +136,10 @@ export class R19ResumeGroundedQuestionBankService {
         type: F05_EVENT_TYPE,
         subject: record.id,
         tenantId: principal.tenantId,
-        auditChecksum,
+        auditChecksum: record.audit_checksum,
         data: record.payload_json,
       }),
-      replayed: false,
+      replayed: commit?.replayed ?? false,
     };
   }
 
