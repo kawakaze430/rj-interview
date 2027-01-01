@@ -229,10 +229,11 @@ export class CodingWhiteboardSimService {
   async list(
     principal: AuthenticatedPrincipal,
     limit = 50,
+    filters?: Parameters<CoreStateRepository<never>["listByTenant"]>[2],
   ): Promise<CoreStateRow<WhiteboardStatePayload>[]> {
     this.enforceRateLimit(principal.tenantId);
     const boundedLimit = Math.min(Math.max(1, Math.floor(limit)), 100);
-    return this.repository.listByTenant(principal.tenantId, boundedLimit);
+    return this.repository.listByTenant(principal.tenantId, boundedLimit, filters);
   }
 
   async getById(
@@ -317,7 +318,8 @@ export class CodingWhiteboardSimService {
       try {
         deltaResult = reconcileWhiteboardDeltas(existing.payload_json, delta);
         this.circuitBreaker.recordSuccess(principal.tenantId);
-      } catch {
+      } catch (error) {
+        if (error instanceof DomainError && error.status < 500) throw error;
         this.circuitBreaker.recordFailure(principal.tenantId);
         degraded = true;
         deltaResult = reconcileWhiteboardFallback(existing.payload_json, delta);

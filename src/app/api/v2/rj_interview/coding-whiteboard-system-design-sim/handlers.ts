@@ -133,11 +133,12 @@ export function createCodingWhiteboardRouteHandlers(
         }
         return noStoreJson({
           featureId: CODING_WHITEBOARD_FEATURE_ID,
+          data: session,
           session,
         });
       }
 
-      const sessions = await service.list(auth.principal, limit);
+      const sessions = await service.list(auth.principal, limit, studioListFilters(url));
       if (isSseRequested(request)) {
         return buildSseProgressResponse([
           {
@@ -158,6 +159,7 @@ export function createCodingWhiteboardRouteHandlers(
       return noStoreJson({
         featureId: CODING_WHITEBOARD_FEATURE_ID,
         count: sessions.length,
+        data: sessions,
         sessions,
       });
     } catch (error) {
@@ -213,6 +215,7 @@ export function createCodingWhiteboardRouteHandlers(
       return noStoreJson(
         {
           featureId: CODING_WHITEBOARD_FEATURE_ID,
+          data: result.row,
           session: result.row,
           idempotentReplay: result.idempotentReplay,
           degraded: result.degraded,
@@ -274,6 +277,7 @@ export function createCodingWhiteboardRouteHandlers(
       const result = await service.applyDelta(auth.principal, body);
       return noStoreJson({
         featureId: CODING_WHITEBOARD_FEATURE_ID,
+        data: result.row,
         session: result.row,
         deltaResult: {
           appliedOperations: result.deltaResult.appliedOperations,
@@ -339,3 +343,23 @@ export const GET = defaultHandlers.GET;
 export const POST = defaultHandlers.POST;
 export const PATCH = defaultHandlers.PATCH;
 export const DELETE = defaultHandlers.DELETE;
+
+export function studioListFilters(url: URL): {
+  status?: import("../../../../../../core/shared/production_kernel").CoreExecutionStatus;
+  search?: string;
+} {
+  const params = url.searchParams;
+  const status = params.get("status");
+  const search = params.get("q")?.trim();
+  const limit = params.get("limit");
+  if (["q", "status", "limit"].some((key) => params.getAll(key).length > 1) ||
+      (limit !== null && !/^(?:[1-9][0-9]?|100)$/.test(limit)) ||
+      (search && search.length > 200)) {
+    throw new DomainError("INVALID_QUERY", "Expected one bounded search, status and limit.", 400);
+  }
+  if (status !== null && status !== "PENDING" && status !== "RUNNING" &&
+      status !== "COMPLETED" && status !== "DEGRADED" && status !== "FAILED") {
+    throw new DomainError("INVALID_QUERY", "Unknown execution status.", 400);
+  }
+  return { ...(status ? { status } : {}), ...(search ? { search } : {}) };
+}

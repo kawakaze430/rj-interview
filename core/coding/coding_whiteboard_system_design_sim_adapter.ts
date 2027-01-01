@@ -1,5 +1,5 @@
 import type { CoreStateRepository } from "../shared/production_kernel";
-import { computeSha256Hex } from "../shared/production_kernel";
+import { computeSha256Hex, DomainError } from "../shared/production_kernel";
 import { createAtomicUsageStateRepository } from "../shared/supabase_state_repository";
 import type {
   ApplyWhiteboardDeltaInput,
@@ -164,10 +164,20 @@ export function computeWhiteboardSnapshotChecksum(
   });
 }
 
+function validateGraph(nodes: WhiteboardNode[], edges: WhiteboardEdge[]): void {
+  const ids = new Set(nodes.map((node) => node.id));
+  if (ids.size !== nodes.length || nodes.length > 500 || edges.length > 1000 ||
+      new Set(edges.map(edgeKey)).size !== edges.length ||
+      edges.some((edge) => !ids.has(edge.from) || !ids.has(edge.to))) {
+    throw new DomainError("INVALID_GRAPH", "Use unique nodes and edges with existing endpoints within the board limits.", 400);
+  }
+}
+
 export function buildInitialWhiteboardState(
   input: CreateWhiteboardSessionInput,
   nowIso = new Date().toISOString(),
 ): WhiteboardStatePayload {
+  validateGraph(input.nodes, input.edges);
   const initialClock = canonicalizeVectorClock({
     ...(input.vectorClock ?? {}),
     [input.clientId]: Math.max(1, input.vectorClock?.[input.clientId] ?? 1),
@@ -460,6 +470,7 @@ export function reconcileWhiteboardDeltas(
 
   const canonicalNodes = canonicalizeNodes(nodeMap.values());
   const canonicalEdges = canonicalizeEdges(edgeMap.values());
+  validateGraph(canonicalNodes, canonicalEdges);
 
   const nextStateBase: Omit<WhiteboardStatePayload, "snapshotChecksum"> = {
     sessionTitle: current.sessionTitle,
@@ -571,6 +582,7 @@ export function reconcileWhiteboardFallback(
   const prunedTombstones = Object.keys(current.tombstones).length;
   const canonicalNodes = canonicalizeNodes(nodeMap.values());
   const canonicalEdges = canonicalizeEdges(edgeMap.values());
+  validateGraph(canonicalNodes, canonicalEdges);
 
   const nextStateBase: Omit<WhiteboardStatePayload, "snapshotChecksum"> = {
     sessionTitle: current.sessionTitle,
