@@ -1,3 +1,4 @@
+import { calibrationClip } from "./calibration-clip";
 import { readdirSync } from "node:fs";
 import { exercise, user } from "./review-fixture";
 import assert from "node:assert/strict";
@@ -32,6 +33,7 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
     .map(n => ["Bearer " + (n === 201 ? authToken : token("authenticated", user(n))), user(n)] as const));
   const authUser = { id: actorId, aud: "authenticated", role: "authenticated", email: "core-fixture@example.test",
     app_metadata: { provider: "email", providers: ["email"] }, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" };
+  const mediaTicket=randomUUID();
   let appOrigin = "";
   const proxy = createServer((incoming, outgoing) => {
     const path = incoming.url;
@@ -49,6 +51,31 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
       const valid = identities.get(incoming.headers.authorization ?? "");
       outgoing.writeHead(valid ? 200 : 401, { "content-type": "application/json" });
       outgoing.end(JSON.stringify(valid ? { ...authUser, id: valid } : { message: "Invalid synthetic session" }));
+      return;
+    }
+    const vault="/storage/v1/object/sign/calibration-vault/"+tenantId+"/mock-a.mp4";
+    if(path===vault && incoming.method==="POST"){
+      let raw="";
+      incoming.setEncoding("utf8");
+      incoming.on("data",chunk=>{raw+=chunk;});
+      incoming.on("end",()=>{
+        if(JSON.parse(raw).expiresIn!==60 || incoming.headers.authorization!=="Bearer "+process.env.SUPABASE_SERVICE_ROLE_KEY){
+          outgoing.writeHead(403).end();return;
+        }
+        outgoing.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({
+          signedURL:vault.slice("/storage/v1".length)+"?token="+mediaTicket
+        }));
+      });
+      return;
+    }
+    if(path===vault+"?token="+mediaTicket && incoming.method==="GET"){
+      const size=calibrationClip.length;
+      const range=/^bytes=(\d+)-(\d*)$/.exec(incoming.headers.range??"");
+      const start=range?Number(range[1]):0,end=range?.[2]?Math.min(Number(range[2]),size-1):size-1;
+      if(start>end){outgoing.writeHead(416).end();return;}
+      outgoing.writeHead(range?206:200,{"content-type":"video/mp4","cache-control":"no-store",
+        "accept-ranges":"bytes","content-length":end-start+1,
+        ...(range?{"content-range":"bytes "+start+"-"+end+"/"+size}:{})}).end(calibrationClip.subarray(start,end+1));
       return;
     }
     if (!path?.startsWith("/rest/v1/")) {
@@ -179,7 +206,8 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
       if (build.exitCode === null) build.kill("SIGTERM");
     }
     const child = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
-      env: serverEnv, stdio: ["ignore", "pipe", "pipe"],
+      env: {...serverEnv,...await (await import("./role-receiver")).roleReceiver(dashboard,serverEnv.NODE_EXTRA_CA_CERTS)},
+      stdio: ["ignore", "pipe", "pipe"],
     });
     // Do not print response bodies or token-bearing request headers.
     child.stdout?.on("data", chunk => process.stdout.write(chunk));

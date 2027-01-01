@@ -17,7 +17,7 @@ export interface Scenario {
   different: Body;
   units?: number;
   prepare?: (origin: string, auth: (n: number) => string) => Promise<void>;
-  exercise: (call: Invoke, id: string) => Promise<void>;
+  exercise: (call: Invoke, id: string, page: Page) => Promise<void>;
 }
 
 export async function exercise(s: Scenario, page: Page, origin: string, identities: Map<string, string>) {
@@ -84,7 +84,7 @@ export async function exercise(s: Scenario, page: Page, origin: string, identiti
   await changeRole("VIEWER");
   try { await call(201, "GET", 403, undefined, "?id=" + id); }
   finally { await changeRole("OWNER"); }
-  await s.exercise(call, id);
+  await s.exercise(call, id, page);
   await page.goto(origin + "/interview-studio/" + s.page);
   await page.getByRole("button", { name: new RegExp("^" + feature + ":") }).click();
   const panel = page.getByRole("region", { name: "Review workspace" });
