@@ -28,6 +28,8 @@ function token(role: "service_role" | "authenticated", subject = actorId) {
 
 test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", { timeout: 720_000 }, async (t) => {
   const authToken = token("authenticated");
+  const loadActor = "00000000-0000-0000-0000-000000000203";
+  const loadToken = token("authenticated", loadActor);
   const authUser = { id: actorId, aud: "authenticated", role: "authenticated", email: "coach-fixture@example.test",
     app_metadata: { provider: "email", providers: ["email"] }, user_metadata: {}, created_at: "2026-01-01T00:00:00Z" };
   let appOrigin = "";
@@ -51,9 +53,10 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
     }
     if (path === "/auth/v1/user" && incoming.method === "GET") {
       authUserLookups += 1;
-      const valid = incoming.headers.authorization === "Bearer " + authToken;
+      const load = incoming.headers.authorization === "Bearer " + loadToken;
+      const valid = load || incoming.headers.authorization === "Bearer " + authToken;
       outgoing.writeHead(valid ? 200 : 401, { "content-type": "application/json" });
-      outgoing.end(JSON.stringify(valid ? authUser : { message: "Invalid synthetic session" }));
+      outgoing.end(JSON.stringify(valid ? { ...authUser, id: load ? loadActor : actorId } : { message: "Invalid synthetic session" }));
       return;
     }
     if (!path?.startsWith("/rest/v1/")) {
@@ -220,7 +223,7 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
     appOrigin = `http://127.0.0.1:${port}`;
     const serverEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1",
       NODE_OPTIONS: "--max-old-space-size=4096",
-      NEXT_PUBLIC_SUPABASE_URL: origin, NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+      NEXT_PUBLIC_APP_URL: appOrigin, NEXT_PUBLIC_SUPABASE_URL: origin, NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
       GEMINI_API_KEY: "build-placeholder", AURAL_POOL_HEALTH_URL: origin + "/fixture-aural-pool-health" };
     // Compile against the same synthetic fixture URL used by the browser, then serve the production build.
     const build = spawn(process.execPath, ["node_modules/next/dist/bin/next", "build"], {
@@ -274,7 +277,11 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
       await panel.getByLabel("Target role").fill("Engineer");
       const post = page.waitForResponse(response => response.url().endsWith(endpoint) && response.request().method() === "POST");
       await panel.getByRole("button", { name: "Start interview" }).click();
-      assert.equal((await post).status(), 200);
+      const started = await post;
+      if (started.status() !== 200) {
+        const failure = await started.json().catch(() => null);
+        assert.fail("Coach start failed: " + started.status() + " " + (failure?.error?.code ?? "unknown"));
+      }
       await panel.getByText("Interview ready.", { exact: true }).waitFor();
       const answers = ["My introduction", "My project reduced latency by 20%.", "I would improve the review."];
       for (const answer of answers) {
@@ -324,6 +331,27 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
         }
         assert.ok(child.pid);
         const appPid = child.pid;
+        // Exercise the per-pod SLA using authorized sessions and actual committed
+        // state. A single tenant intentionally gets only two new tokens/sec.
+        const { AiMockInterviewCoachService } = await import("../../core/ai/ai_mock_interview_coach_service");
+        const { CreateMockCoachSchema } = await import("../../core/ai/ai_mock_interview_coach_schema");
+        const coach = new AiMockInterviewCoachService({ repository });
+        const sampleInput = CreateMockCoachSchema.parse(input);
+        const targets: { url: string; id: string }[] = [];
+        for (let offset = 0; offset < 512; offset += 8) {
+          const group = await Promise.all(Array.from({ length: 8 }, async (_, index) => {
+            const workspace = "10000000-0000-0000-0000-" + String(offset + index + 1).padStart(12, "0");
+            const created = await coach.createSession({
+              actorId: loadActor, tenantId: workspace, role: "OWNER",
+              permissions: ["core:read", "core:write"], authMethod: "session",
+            }, sampleInput, "benchmark-session");
+            const id = created.record.id;
+            return { url: endpointUrl + "?workspace=" + workspace + "&id=" + id, id };
+          }));
+          targets.push(...group);
+        }
+        const loadHeaders = { authorization: "Bearer " + loadToken };
+        let cursor = 0;
         let peakRssBytes = processTreeRss(appPid);
         assert.ok(peakRssBytes > 0, "production process RSS unavailable");
         const memorySampler = setInterval(() => {
@@ -332,10 +360,11 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
         }, 250);
         async function controlRead(): Promise<number> {
           const began = performance.now();
-          const response = await fetch(getUrl, { headers, signal: AbortSignal.timeout(10_000) });
+          const target = targets[cursor++ % targets.length];
+          const response = await fetch(target.url, { headers: loadHeaders, signal: AbortSignal.timeout(10_000) });
           assert.equal(response.status, 200);
           const body = await response.json();
-          assert.equal(body.data.id, persisted!.id);
+          assert.equal(body.data.id, target.id);
           return performance.now() - began;
         }
         async function sample(concurrency: number, durationMs: number) {

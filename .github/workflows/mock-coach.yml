@@ -69,6 +69,14 @@ jobs:
           INSERT INTO public.organization_members VALUES
             ('00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000201', 'OWNER'),
             ('00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000202', 'OWNER');
+          -- Capacity is measured across workspaces, with normal per-tenant admission.
+          INSERT INTO public.organizations
+            SELECT ('10000000-0000-0000-0000-' || lpad(i::text, 12, '0'))::uuid
+            FROM generate_series(1, 512) AS i;
+          INSERT INTO public.organization_members
+            SELECT id, '00000000-0000-0000-0000-000000000203'::uuid, 'OWNER'
+            FROM public.organizations WHERE id::text LIKE '10000000-%';
+          CREATE INDEX fixture_membership ON public.organization_members ("userId", "workspaceId");
           SQL
           for migration in supabase/migrations/2026121*_batch*.sql supabase/migrations/20261221*_core_*.sql supabase/migrations/202612220001_mock_coach_jobs.sql supabase/migrations/202612240001_core_state_access.sql; do
             sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 coach_fixture < "$migration"

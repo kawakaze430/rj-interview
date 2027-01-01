@@ -213,3 +213,29 @@ test("an explicit mobile bearer cannot fall through to a different cookie princi
   assert.equal(valid.ok, true);
   assert.equal(valid.principal.actorId, "mobile");
 });
+
+test("browser mutations use the configured public origin across internal listeners", async () => {
+  const old = process.env.NEXT_PUBLIC_APP_URL;
+  const lookup = makeLookup({
+    async getSessionUser() { return { id: "browser" }; },
+    async findPrimaryMembership() { return { workspaceId: "real", role: "MEMBER" }; },
+  });
+  const check = async (origin: string, site = "same-origin") => {
+    const req = new Request("http://localhost:3000/api", {
+      method: "POST", headers: { origin, "sec-fetch-site": site, "x-forwarded-host": "evil.test" },
+    });
+    return (await authenticateServerRequest(req, { lookup, requiredPermission: "core:write" })).ok;
+  };
+  try {
+    process.env.NEXT_PUBLIC_APP_URL = "https://studio.test/";
+    assert.equal(await check("https://studio.test"), true);
+    assert.equal(await check("https://studio.test", "cross-site"), false);
+    assert.equal(await check("https://evil.test"), false);
+    assert.equal(await check("http://localhost:3000"), false);
+    process.env.NEXT_PUBLIC_APP_URL = "invalid";
+    assert.equal(await check("null"), false);
+  } finally {
+    if (old === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+    else process.env.NEXT_PUBLIC_APP_URL = old;
+  }
+});
