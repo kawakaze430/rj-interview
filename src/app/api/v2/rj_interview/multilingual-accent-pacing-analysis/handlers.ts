@@ -1,3 +1,4 @@
+import { callbackTarget, deliverPacingRevision } from "../../../../../../core/multilingual/pacing-callback";
 import crypto from "node:crypto";
 import {
   authenticateServerRequest,
@@ -195,11 +196,13 @@ export function createMultilingualPacingRouteHandlers(
           crypto.randomUUID()
         ).trim();
 
+        callbackTarget(auth.principal.tenantId, body.webhookUrl);
         const result = await service.analyze(
           auth.principal,
           body as unknown as CreateAccentPacingInput,
           idempotencyKey,
         );
+        await deliverPacingRevision(result.record);
 
         if (isSseRequest(request)) {
           return buildSseProgressResponse([
@@ -267,6 +270,7 @@ export function createMultilingualPacingRouteHandlers(
           auth.principal,
           body as unknown as UpdateAccentPacingInput,
         );
+        await deliverPacingRevision(result.record);
 
         if (isSseRequest(request)) {
           return buildSseProgressResponse([
