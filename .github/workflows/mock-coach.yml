@@ -67,7 +67,8 @@ jobs:
             ('00000000-0000-0000-0000-000000000101'),
             ('00000000-0000-0000-0000-000000000102');
           INSERT INTO public.organization_members VALUES
-            ('00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000201', 'OWNER');
+            ('00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000201', 'OWNER'),
+            ('00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000202', 'OWNER');
           SQL
           for migration in supabase/migrations/2026121*_batch*.sql supabase/migrations/20261221*_core_*.sql supabase/migrations/202612220001_mock_coach_jobs.sql supabase/migrations/202612240001_core_state_access.sql; do
             sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 coach_fixture < "$migration"
@@ -75,7 +76,10 @@ jobs:
           sudo -u postgres psql -X -v ON_ERROR_STOP=1 coach_fixture <<'SQL'
           GRANT SELECT, INSERT, UPDATE ON public.rj_interview_core_f01_state_f01 TO service_role;
           GRANT SELECT, INSERT ON public.rj_interview_core_usage_ledger TO service_role;
-          GRANT SELECT ON public.organization_members TO service_role;
+          -- The atomic RPC locks the membership FOR SHARE. PostgreSQL requires
+          -- UPDATE on at least one column. Keep role and identity read-only.
+          ALTER TABLE public.organization_members ADD COLUMN fixture_lock boolean;
+          GRANT SELECT, UPDATE (fixture_lock) ON public.organization_members TO service_role;
           SQL
       - name: Start loopback PostgREST fixture
         run: |

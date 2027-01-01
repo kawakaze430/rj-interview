@@ -99,7 +99,8 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
 
   assert.equal((await handlers.POST(makeAuthRequest(endpoint, { method: "POST", body: input }))).status, 401);
   const responses = await Promise.all(Array.from({ length: 6 }, () => create()));
-  assert.equal(responses.filter(({ status }) => status === 201).length, 1);
+  const statuses = responses.map((response) => response.status);
+  assert.deepEqual(statuses.sort(), [200, 200, 200, 200, 200, 201]);
   assert.equal(responses.filter(({ status }) => status === 200).length, 5);
   const result = await Promise.all(responses.map((reply) => reply.json()));
   const id = result[0].data.id;

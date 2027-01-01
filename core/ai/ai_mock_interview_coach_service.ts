@@ -168,8 +168,9 @@ export class AiMockInterviewCoachService {
   async list(
     principal: AuthenticatedPrincipal,
     limit = 50,
+    filters?: Parameters<CoreStateRepository<never>["listByTenant"]>[2],
   ): Promise<CoreStateRow<MockCoachPayload>[]> {
-    return this.deps.repository.listByTenant(principal.tenantId, limit);
+    return this.deps.repository.listByTenant(principal.tenantId, limit, filters);
   }
 
   async getById(
