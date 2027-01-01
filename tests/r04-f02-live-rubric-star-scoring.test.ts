@@ -135,12 +135,17 @@ test("R04-F02 Live Rubric & STAR Scoring: CRUD, determinism, optimistic lock 409
       body: { ...SAMPLE_BODY, simulateDegraded: true },
     }),
   );
+  const frames = await sseRes.text();
   const fallbackMs = performance.now() - t0;
+  assert.match(frames, /event: completed/);
+  assert.match(frames, /"degradedMode":true/);
+  assert.doesNotMatch(frames, /event: error/);
   assert.equal(sseRes.status, 200);
   assert.ok(fallbackMs < 500, `Fallback took ${fallbackMs.toFixed(2)}ms`);
 
   // Delete does not refund usage ledger
   const unitsBefore = await repo.getTotalConsumedUnits("tenant-a", "R04-F02");
+  assert.equal(unitsBefore, 3);
   const delRes = await handlers.DELETE(
     makeAuthRequest(`/api/v2/rj_interview/live-rubric-star-scoring?id=${c1Body.data.id}`, {
       method: "DELETE",
