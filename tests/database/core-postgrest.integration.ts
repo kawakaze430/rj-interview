@@ -208,6 +208,8 @@ test("Studio with real PostgreSQL, PostgREST and signed sessions", { timeout: 72
     } finally {
       if (build.exitCode === null) build.kill("SIGTERM");
     }
+    const {driftReceiver}=await import("./drift-receiver");
+    Object.assign(serverEnv,await driftReceiver(dashboard));
     const child = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
       env: {...serverEnv,...await (await import("./role-receiver")).roleReceiver(dashboard,serverEnv.NODE_EXTRA_CA_CERTS)},
       stdio: ["ignore", "pipe", "pipe"],

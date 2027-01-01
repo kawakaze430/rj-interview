@@ -55,8 +55,9 @@ const FEATURES: readonly StudioFeatureConfig[] = [
         cohort: { label: "Cohort UUID" }, baselineRevision: { label: "Baseline revision UUID" },
         department: { label: "Department code", hint: "D followed by three digits" },
         geography: { label: "Region code", choices: ["APAC","EMEA","AMER"] },
+        rubric: { label:"Dimension baselines",type:"json",optional:true,hint:'{"R001":{"mean":50,"sd":10}}' },
         baselineMean: { label: "Baseline mean", type: "number" }, baselineSD: { label: "Baseline standard deviation", type: "number" },
-        observations: { label: "Consented observations", type: "json", hint: "Each row needs a 64-character hex token, score, passed, exposures and consent." },
+        observations: { label: "Consented observations", type: "json", hint: "Use a 64-character token, score, passed, exposures and consent. Optional vector uses R001 codes and questions uses Q0001 exposure counts." },
       },
       actions: [
         { label: "Import backfill", action: "backfill", fields: {

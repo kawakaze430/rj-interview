@@ -1,5 +1,6 @@
 "use client";
 
+import { CohortComparison } from "./cohort-comparison";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { StudioRecordSummary } from "./interactive-studio-console";
 
@@ -156,6 +157,8 @@ export function ReviewPanel({ endpoint, config }: { endpoint: string; config: Re
     </div>
     <p role="status" className="text-sm">{busy ? "Working…" : message || (!error && !rows.length ? "No records yet." : "")}</p>
     {error && <p role="alert" className="text-destructive">{error}</p>}
+    {endpoint.endsWith("/longitudinal-talent-graph-outcome-calibration") &&
+      <CohortComparison key={workspace} endpoint={endpoint} workspace={workspace}/>}
     <div className="grid gap-6 md:grid-cols-2">
       <form key={workspace} className="space-y-3" aria-label="New record" onSubmit={e => submit(e, config.fields)}>
         <Inputs fields={config.fields} />
