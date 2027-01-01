@@ -3,7 +3,7 @@ import { canonicalJson } from "../core/shared/production_kernel";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  evaluateQuestionBankPolicy, updateQuestionBankPolicy, verifyAuditChainIntegrity,
+  evaluateQuestionBankPolicy, updateQuestionBankPolicy, verifyAuditChainIntegrity, verifyBankRevision,
 } from "../core/r19/r19_resume_grounded_question_bank_adapter";
 import type { CreateQuestionBankInput } from "../core/r19/r19_resume_grounded_question_bank_schema";
 
@@ -82,4 +82,13 @@ test("binds signed claims to the configured issuer and invalidates edited claims
     if (saved === undefined) delete process.env.RJ_R19_PUBLIC_KEY_PEM;
     else process.env.RJ_R19_PUBLIC_KEY_PEM = saved;
   }
+});
+
+
+test("the current bank must match the audited revision", () => {
+  const bank = evaluateQuestionBankPolicy(payload, false);
+  assert.equal(verifyBankRevision(bank), true);
+  assert.equal(verifyBankRevision({ ...bank, signatureVerified: true }), false);
+  assert.equal(verifyBankRevision({ ...bank, questions: [] }), false);
+  assert.equal(verifyBankRevision({ ...bank, claims: [] }), false);
 });

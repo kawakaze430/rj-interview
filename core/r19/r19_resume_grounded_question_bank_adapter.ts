@@ -201,12 +201,27 @@ export function evaluateQuestionBankPolicy(
   };
 }
 
+export function verifyBankRevision(bank: QuestionBankPayload): boolean {
+  if (!Array.isArray(bank.auditChain) || !verifyAuditChainIntegrity(bank.auditChain)) return false;
+  const head = bank.auditChain[bank.auditChain.length - 1];
+  const { resumeDigestSha256, claims, targetRole, policyRules, evaluatedRuleOrder,
+    questions, signatureVerified } = bank;
+  if (head.action !== "CREATE_GROUNDED_BANK" && head.action !== "UPDATE_GROUNDED_BANK") return false;
+  return head.payloadDigest === computeSha256Hex({
+    resumeDigestSha256, claims, targetRole, policyRules, evaluatedRuleOrder, questions, signatureVerified,
+    ...(head.action === "UPDATE_GROUNDED_BANK" ? { reviewerApprovalNote: bank.reviewerApprovalNote ?? "" } : {}),
+  });
+}
+
 export function updateQuestionBankPolicy(
   existing: QuestionBankPayload,
   input: UpdateQuestionBankInput,
   degradedMode: boolean,
   fallbackReason?: string,
 ): QuestionBankPayload {
+  if (existing.auditChain.at(-1)?.payloadDigest && !verifyBankRevision(existing)) {
+    throw new DomainError("INVALID_AUDIT_CHAIN", "Stored revision no longer matches its audit digest.", 409);
+  }
   const policyRules = input.policyRules ?? existing.policyRules;
   const evaluatedRuleOrder = validateAndSortDag(
     policyRules.map((r) => ({ id: r.id, dependsOn: r.dependsOn })),
@@ -225,7 +240,8 @@ export function updateQuestionBankPolicy(
     : suppliedNote;
   const questions = generateGroundedQuestions(sanitizedClaims, targetRole, degradedMode);
 
-  const signatureVerified = existing.signatureVerified && input.claims === undefined;
+  const signatureVerified = existing.signatureVerified && input.claims === undefined &&
+    Boolean(existing.auditChain.at(-1)?.payloadDigest);
   const payloadDigest = computeSha256Hex({
     resumeDigestSha256: existing.resumeDigestSha256,
     claims: sanitizedClaims, policyRules, signatureVerified, targetRole,
