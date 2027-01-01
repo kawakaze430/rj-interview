@@ -4,7 +4,7 @@ import {
   type CoreStateRow,
   type CoreStateRepository,
 } from "../shared/production_kernel";
-import { createSupabaseStateRepository } from "../shared/supabase_state_repository";
+import { createAtomicUsageStateRepository } from "../shared/supabase_state_repository";
 import type {
   BackpressureChunkMetadata,
   CreateRubricEvaluationInput,
@@ -343,32 +343,19 @@ export interface LiveRubricRepository extends CoreStateRepository<RubricEvaluati
 }
 
 export function createLiveRubricSupabaseRepository(): LiveRubricRepository {
-  const repository = createSupabaseStateRepository<RubricEvaluationPayload>(LIVE_RUBRIC_TABLE_NAME);
+  const repository = createAtomicUsageStateRepository<RubricEvaluationPayload>(LIVE_RUBRIC_TABLE_NAME);
   return Object.assign(repository, {
     async commitEvaluation(
       state: Parameters<CoreStateRepository<RubricEvaluationPayload>["insert"]>[0],
       usage: { eventType: string; requestFingerprint: string },
     ) {
-      const { supabaseAdmin } = await import("@/lib/supabase/admin");
-      const { data, error } = await supabaseAdmin.rpc("rj_interview_core_insert_with_usage", {
-        p_table_name: LIVE_RUBRIC_TABLE_NAME,
-        p_state: state,
-        p_units: 1,
-        p_event_type: usage.eventType,
-        p_request_fingerprint: usage.requestFingerprint,
-      });
-      if (error?.code === "P0409") {
-        throw new DomainError("IDEMPOTENCY_CONFLICT", "This key belongs to a different or unverifiable request.", 409);
+      const result = await repository.insertWithUsage(state, { ...usage, units: 1 });
+      const { row } = result;
+      if (row.tenant_id !== state.tenant_id || row.actor_id !== state.actor_id ||
+          row.idempotency_key !== state.idempotency_key) {
+        throw new DomainError("DB_WRITE_FAILED", "Unexpected commit identity.", 500);
       }
-      if (error?.code === "PGRST202" || error?.code === "42883") {
-        throw new DomainError("SCORING_STORAGE_UNAVAILABLE", "Atomic scoring storage is unavailable.", 503);
-      }
-      if (error || typeof data?.replayed !== "boolean" || !data.row?.id ||
-          data.row.tenant_id !== state.tenant_id || data.row.actor_id !== state.actor_id ||
-          data.row.idempotency_key !== state.idempotency_key) {
-        throw new DomainError("DB_WRITE_FAILED", "Could not save the evaluation and usage together.", 500);
-      }
-      return { row: data.row as CoreStateRow<RubricEvaluationPayload>, replayed: data.replayed };
+      return result;
     },
   });
 }

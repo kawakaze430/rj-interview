@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { authenticateServerRequest } from "../src/lib/server-auth-guard";
-import { createLiveRubricRouteHandlers } from "../src/app/api/v2/rj_interview/live-rubric-star-scoring/route";
+import { createLiveRubricRouteHandlers } from "../src/app/api/v2/rj_interview/live-rubric-star-scoring/handlers";
 import type { RubricEvaluationPayload } from "../core/live/live_rubric_star_scoring_schema";
 import {
   createMockAuthLookup,

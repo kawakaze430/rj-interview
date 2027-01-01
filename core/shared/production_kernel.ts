@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { createPostgresTenantCircuitBreaker } from "./postgres_tenant_circuit_breaker";
+import { createPostgresTenantRateLimiter } from "./postgres_tenant_rate_limiter";
 
 export type CoreExecutionStatus =
   | "PENDING"
@@ -133,7 +135,8 @@ export function computeHmacSha256Hex(value: unknown, secret: string): string {
 }
 
 export function timingSafeEqualHex(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
+  if (!a.length || a.length !== b.length || a.length % 2 !== 0 ||
+    !/^[0-9a-f]+$/i.test(a) || !/^[0-9a-f]+$/i.test(b)) return false;
   try {
     return crypto.timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
   } catch {
@@ -318,10 +321,14 @@ export function validateAndSortDag(nodes: DagNode[], maxNodes = 128): string[] {
  * Per-tenant sliding-window circuit breaker (SES-2: 5 failures / 30s window, 15s cooldown).
  */
 export class TenantCircuitBreaker {
+  /** Production path. One fenced PostgreSQL state across workers. */
+  static readonly shared = createPostgresTenantCircuitBreaker;
+
   private readonly failureTimestamps = new Map<string, number[]>();
   private readonly openedAt = new Map<string, number>();
   private readonly degradedTenants = new Set<string>();
 
+  /** @deprecated Process-only secondary guard for existing synchronous feature callers. */
   constructor(
     private readonly failureThreshold = 5,
     private readonly windowMs = 30_000,
@@ -371,11 +378,15 @@ export class TenantCircuitBreaker {
  * Per-tenant adaptive token-bucket rate limiter returning 429 metadata on exhaustion.
  */
 export class TenantTokenBucketLimiter {
+  /** Production path. One fenced PostgreSQL state across workers. */
+  static readonly shared = createPostgresTenantRateLimiter;
+
   private readonly buckets = new Map<
     string,
     { tokens: number; lastRefillMs: number }
   >();
 
+  /** @deprecated Process-only secondary guard for existing synchronous feature callers. */
   constructor(
     private readonly capacity = 60,
     private readonly refillPerSecond = 2,

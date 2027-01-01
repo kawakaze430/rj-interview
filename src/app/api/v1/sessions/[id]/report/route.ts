@@ -15,6 +15,6 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   if (access instanceof Response) return access;
   try {
     const caller = analysisRouter.createCaller(await apiCallerContext(auth));
-    return Response.json({ data: await caller.getSessionSummary({ sessionId: id }) });
+    return Response.json({ data: await caller.getSessionSummary({ sessionId: id }) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) { return apiCallerError(error); }
 }
