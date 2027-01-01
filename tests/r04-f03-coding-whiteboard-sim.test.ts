@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
-import { createCodingWhiteboardRouteHandlers } from "../src/app/api/v2/rj_interview/coding-whiteboard-system-design-sim/route";
+import { createCodingWhiteboardRouteHandlers } from "../src/app/api/v2/rj_interview/coding-whiteboard-system-design-sim/handlers";
 import type { WhiteboardStatePayload } from "../core/coding/coding_whiteboard_system_design_sim_schema";
 import {
   createMockAuthLookup,

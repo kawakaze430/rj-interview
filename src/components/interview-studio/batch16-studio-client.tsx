@@ -11,30 +11,19 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     id: "R04-F76",
     label: "Internal Mobility & Skills Verification",
     endpoint: "/api/v2/rj_interview/internal-mobility-workforce-skills-verification",
-    sampleBody: {
-      employeeId: "emp-9042",
-      department: "Platform Engineering",
-      assessmentDomain: "AI_ENGINEERING",
-      skillAssessments: [
-        { skillName: "Distributed Systems", verifiedScore: 91, targetThreshold: 80 },
-        { skillName: "LLM Evaluation", verifiedScore: 86, targetThreshold: 75 },
+    sampleBody: {},
+    review: {
+      description: "Sign in through your organization. An administrator selects a verified assessment. The directory supplies scores, manager and open roles. The employee controls badge issuance and sharing. The named manager can only read an active shared badge.",
+      fields: {
+        assessment: {label:"Directory-verified assessment UUID"},
+      },
+      actions: [
+        { label: "Accept my badge", action: "accept", fields: {} },
+        { label: "Share with my manager and R19 skill graph", action: "share", fields: {} },
+        { label: "Stop manager sharing", action: "hide", fields: {} },
+        { label: "Revoke badge", action: "revoke", fields: {} },
       ],
-      openInternalRoles: [
-        {
-          roleId: "role-staff-ai",
-          roleTitle: "Staff AI Platform Engineer",
-          requiredSkills: ["Distributed Systems", "LLM Evaluation"],
-        },
-      ],
-      managerOptInSharing: true,
-      simulateDegraded: false,
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
   {
     id: "R04-F77",
@@ -59,34 +48,25 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     id: "R04-F78",
     label: "Longitudinal Talent-Graph Calibration",
     endpoint: "/api/v2/rj_interview/longitudinal-talent-graph-outcome-calibration",
-    sampleBody: {
-      cohortName: "Global-Backend-2026-Q4",
-      department: "Engineering",
-      geography: "EU-WEST",
-      baselineMeanScore: 76,
-      baselineStdDev: 8.5,
-      anonymizedRubricVectors: [
-        {
-          anonymizedVectorId: "vec-001",
-          meanRubricScore: 78,
-          funnelPassRatePct: 34,
-          questionExposureCount: 12,
-        },
-        {
-          anonymizedVectorId: "vec-002",
-          meanRubricScore: 74,
-          funnelPassRatePct: 31,
-          questionExposureCount: 18,
-        },
+    sampleBody: {},
+    review: {
+      description: "Compare consented, pseudonymous outcomes to a frozen baseline. Only aggregate results for at least 50 interviews are returned.",
+      fields: {
+        cohort: { label: "Cohort UUID" }, baselineRevision: { label: "Baseline revision UUID" },
+        department: { label: "Department code", hint: "D followed by three digits" },
+        geography: { label: "Region code", choices: ["APAC","EMEA","AMER"] },
+        rubric: { label:"Dimension baselines",type:"json",optional:true,hint:'{"R001":{"mean":50,"sd":10}}' },
+        baselineMean: { label: "Baseline mean", type: "number" }, baselineSD: { label: "Baseline standard deviation", type: "number" },
+        observations: { label: "Consented observations", type: "json", hint: "Use a 64-character token, score, passed, exposures and consent. Optional vector uses R001 codes and questions uses Q0001 exposure counts." },
+      },
+      actions: [
+        { label: "Import backfill", action: "backfill", fields: {
+          revision: { label: "Feed revision", type: "number" }, baselineRevision: { label: "Baseline revision UUID" },
+          observations: { label: "Updated observations", type: "json" },
+        } },
+        { label: "Exclude participant", action: "exclude", fields: { token: { label: "Subject token" } } },
       ],
-      simulateDegraded: false,
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
   {
     id: "R04-F79",

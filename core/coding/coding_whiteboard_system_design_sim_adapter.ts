@@ -1,6 +1,6 @@
 import type { CoreStateRepository } from "../shared/production_kernel";
 import { computeSha256Hex } from "../shared/production_kernel";
-import { createSupabaseStateRepository } from "../shared/supabase_state_repository";
+import { createAtomicUsageStateRepository } from "../shared/supabase_state_repository";
 import type {
   ApplyWhiteboardDeltaInput,
   CreateWhiteboardSessionInput,
@@ -18,7 +18,7 @@ const MAX_UNCOMPACTED_LOG_ENTRIES = 200;
 const MAX_UNCOMPACTED_TOMBSTONES = 100;
 
 export function createCodingWhiteboardSupabaseRepository(): CoreStateRepository<WhiteboardStatePayload> {
-  return createSupabaseStateRepository<WhiteboardStatePayload>(
+  return createAtomicUsageStateRepository<WhiteboardStatePayload>(
     "rj_interview_core_f03_state_f03",
   );
 }

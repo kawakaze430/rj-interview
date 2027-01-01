@@ -1,3 +1,4 @@
+import type { AtomicUsageStateRepository } from "../shared/supabase_state_repository";
 import crypto from "node:crypto";
 import type { AuthenticatedPrincipal } from "../../src/lib/server-auth-guard";
 import type {
@@ -111,11 +112,15 @@ export class CodingWhiteboardSimService {
       );
     }
 
-    const existing = await this.repository.findByIdempotencyKey(
+    const repository = this.repository as CoreStateRepository<WhiteboardStatePayload> & Partial<AtomicUsageStateRepository<WhiteboardStatePayload>>;
+    const existing = repository.insertWithUsage ? null : await repository.findByIdempotencyKey(
       principal.tenantId,
       normalizedKey,
     );
     if (existing) {
+      if (existing.actor_id !== principal.actorId) {
+        throw new DomainError("IDEMPOTENCY_CONFLICT", "Request key already used.", 409);
+      }
       const replayEvent = buildCloudEvent({
         source: CODING_WHITEBOARD_EVENT_SOURCE,
         type: CODING_WHITEBOARD_EVENT_TYPE,
@@ -155,7 +160,7 @@ export class CodingWhiteboardSimService {
       snapshotChecksum: initialState.snapshotChecksum,
     });
 
-    const row = await this.repository.insert({
+    const state: Parameters<CoreStateRepository<WhiteboardStatePayload>["insert"]>[0] = {
       id,
       tenant_id: principal.tenantId,
       actor_id: principal.actorId,
@@ -163,17 +168,36 @@ export class CodingWhiteboardSimService {
       status: degraded ? "DEGRADED" : "COMPLETED",
       payload_json: initialState,
       audit_checksum: auditChecksum,
-    });
-
-    await this.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: CODING_WHITEBOARD_FEATURE_ID,
-      resource_id: row.id,
-      units_consumed: 1,
-      event_type: CODING_WHITEBOARD_EVENT_TYPE,
-      audit_checksum: auditChecksum,
-    });
+    };
+    const commit = repository.insertWithUsage
+      ? await repository.insertWithUsage(state, {
+          units: 1, eventType: CODING_WHITEBOARD_EVENT_TYPE,
+          requestFingerprint: computeSha256Hex({ actor: principal.actorId, input: parsed.data }),
+        })
+      : null;
+    const row = commit ? commit.row : await repository.insert(state);
+    if (!commit) {
+      await this.repository.recordUsage({
+        tenant_id: principal.tenantId,
+        actor_id: principal.actorId,
+        feature_id: CODING_WHITEBOARD_FEATURE_ID,
+        resource_id: row.id,
+        units_consumed: 1,
+        event_type: CODING_WHITEBOARD_EVENT_TYPE,
+        audit_checksum: auditChecksum,
+      });
+    }
+    if (commit?.replayed) {
+      return {
+        row, idempotentReplay: true, degraded: row.status === "DEGRADED",
+        event: buildCloudEvent({
+          source: CODING_WHITEBOARD_EVENT_SOURCE, type: CODING_WHITEBOARD_EVENT_TYPE,
+          tenantId: principal.tenantId, subject: row.id, auditChecksum: row.audit_checksum,
+          data: { action: "session_created_replay", featureId: CODING_WHITEBOARD_FEATURE_ID,
+            sessionId: row.id, version: row.version, snapshotChecksum: row.payload_json.snapshotChecksum },
+        }),
+      };
+    }
 
     const event = buildCloudEvent({
       source: CODING_WHITEBOARD_EVENT_SOURCE,
