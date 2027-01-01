@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
-import { createMultilingualPacingRouteHandlers } from "../src/app/api/v2/rj_interview/multilingual-accent-pacing-analysis/route";
+import { createMultilingualPacingRouteHandlers } from "../src/app/api/v2/rj_interview/multilingual-accent-pacing-analysis/handlers";
 import type { AccentPacingPayload } from "../core/multilingual/multilingual_accent_pacing_analysis_schema";
 import {
   createMockAuthLookup,

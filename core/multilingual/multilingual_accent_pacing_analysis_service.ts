@@ -1,3 +1,4 @@
+import type { AtomicUsageStateRepository } from "../shared/supabase_state_repository";
 import crypto from "node:crypto";
 import type { AuthenticatedPrincipal } from "../../src/lib/server-auth-guard";
 import {
@@ -139,11 +140,15 @@ export class MultilingualAccentPacingService {
 
     this.enforceRateLimit(principal.tenantId);
 
-    const existing = await this.repository.findByIdempotencyKey(
+    const repository = this.repository as CoreStateRepository<AccentPacingPayload> & Partial<AtomicUsageStateRepository<AccentPacingPayload>>;
+    const existing = repository.insertWithUsage ? null : await repository.findByIdempotencyKey(
       principal.tenantId,
       normalizedKey,
     );
     if (existing) {
+      if (existing.actor_id !== principal.actorId) {
+        throw new DomainError("IDEMPOTENCY_CONFLICT", "Request key already used.", 409);
+      }
       const replayEvent = this.buildEventForRow(existing);
       return {
         record: existing,
@@ -167,7 +172,7 @@ export class MultilingualAccentPacingService {
       payload,
     });
 
-    const record = await this.repository.insert({
+    const state: Parameters<CoreStateRepository<AccentPacingPayload>["insert"]>[0] = {
       id: crypto.randomUUID(),
       tenant_id: principal.tenantId,
       actor_id: principal.actorId,
@@ -175,19 +180,29 @@ export class MultilingualAccentPacingService {
       status,
       payload_json: payload,
       audit_checksum: auditChecksum,
-    });
-
+    };
+    const commit = repository.insertWithUsage
+      ? await repository.insertWithUsage(state, {
+          units: 1, eventType: MULTILINGUAL_PACING_EVENT_TYPE,
+          requestFingerprint: computeSha256Hex({ actor: principal.actorId, input: parsed.data }),
+        })
+      : null;
+    const record = commit ? commit.row : await repository.insert(state);
+    if (!commit) {
+      await this.repository.recordUsage({
+        tenant_id: principal.tenantId,
+        actor_id: principal.actorId,
+        feature_id: MULTILINGUAL_PACING_FEATURE_ID,
+        resource_id: record.id,
+        units_consumed: 1,
+        event_type: MULTILINGUAL_PACING_EVENT_TYPE,
+        audit_checksum: record.audit_checksum,
+      });
+    }
     const event = this.buildEventForRow(record);
-
-    await this.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: MULTILINGUAL_PACING_FEATURE_ID,
-      resource_id: record.id,
-      units_consumed: 1,
-      event_type: MULTILINGUAL_PACING_EVENT_TYPE,
-      audit_checksum: record.audit_checksum,
-    });
+    if (commit?.replayed) {
+      return { record, event, idempotentReplay: true, degraded: record.status === "DEGRADED" };
+    }
 
     if (this.eventSink) {
       await this.eventSink(event);

@@ -2,7 +2,7 @@ import {
   computeHmacSha256Hex,
   type CoreStateRepository,
 } from "../shared/production_kernel";
-import { createSupabaseStateRepository } from "../shared/supabase_state_repository";
+import { createAtomicUsageStateRepository } from "../shared/supabase_state_repository";
 import type {
   AccentPacingPayload,
   CreateAccentPacingInput,
@@ -347,7 +347,7 @@ function buildCoachingRecommendations(params: {
 }
 
 export function createMultilingualPacingSupabaseRepository(): CoreStateRepository<AccentPacingPayload> {
-  return createSupabaseStateRepository<AccentPacingPayload>(
+  return createAtomicUsageStateRepository<AccentPacingPayload>(
     "rj_interview_core_f04_state_f04",
   );
 }
