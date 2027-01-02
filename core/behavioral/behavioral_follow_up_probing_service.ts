@@ -1,399 +1,143 @@
-import crypto from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import {
-  buildCloudEvent,
-  computeSha256Hex,
-  DomainError,
-  TenantCircuitBreaker,
-  TenantTokenBucketLimiter,
-  type CloudEventEnvelope,
-  type CoreExecutionStatus,
-  type CoreStateRepository,
-  type CoreStateRow,
+  buildCloudEvent, computeSha256Hex, DomainError, type CoreStateRow,
 } from "../shared/production_kernel";
 import type { AuthenticatedPrincipal } from "../../src/lib/server-auth-guard";
 import {
-  advanceBehavioralProbes,
-  planBehavioralProbes,
+  advanceBehavioralProbes, planBehavioralProbes, retrieveProbes,
+  createBehavioralProbingSupabaseRepository,
 } from "./behavioral_follow_up_probing_adapter";
 import {
-  CreateBehavioralProbingSchema,
-  DeleteBehavioralProbingSchema,
-  UpdateBehavioralProbingSchema,
+  CreateBehavioralProbingSchema, UpdateBehavioralProbingSchema,
   type BehavioralProbingPayload,
 } from "./behavioral_follow_up_probing_schema";
 
 export const BEHAVIORAL_PROBING_FEATURE_ID = "R04-F06";
-export const BEHAVIORAL_PROBING_EVENT_TYPE =
-  "com.vitatalent.r04.behavioral_follow_up_probing.v1";
-export const BEHAVIORAL_PROBING_EVENT_SOURCE =
-  "/rj-interview/v2/behavioral-follow-up-probing";
+export const BEHAVIORAL_PROBING_EVENT_TYPE = "com.vitatalent.r04.behavioral_follow_up_probing.v1";
+const source = "/api/v2/rj_interview/behavioral-follow-up-probing";
+const repository = createBehavioralProbingSupabaseRepository();
+type PlanRow = CoreStateRow<BehavioralProbingPayload>;
 
-export interface BehavioralFollowUpProbingServiceDeps {
-  repository: CoreStateRepository<BehavioralProbingPayload>;
-  circuitBreaker?: TenantCircuitBreaker;
-  rateLimiter?: TenantTokenBucketLimiter;
+export const filters = z.strictObject({
+  status: z.enum(["PENDING","RUNNING","COMPLETED","DEGRADED","FAILED"]).optional(),
+  q: z.string().trim().min(1).max(200).optional(),
+  limit: z.string().regex(/^(?:[1-9][0-9]?|100)$/).default("50"),
+  cursor: z.string().regex(/^[A-Za-z0-9_-]{1,512}$/).optional(),
+});
+const cursorSchema = z.strictObject({
+  v: z.literal(1), at: z.iso.datetime({ offset: true }), id: z.uuid(), scope: z.string(),
+});
+
+export function pageCursor(encoded: string, scope: string) {
+  try {
+    const decoded = cursorSchema.parse(JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")));
+    if (decoded.scope === scope) return decoded;
+  } catch {
+    // All malformed and out-of-scope cursors produce the same public error.
+  }
+  throw new DomainError("INVALID_CURSOR","Use a cursor for this workspace and search.",400);
 }
 
-export interface CreateBehavioralProbingResult {
-  row: CoreStateRow<BehavioralProbingPayload>;
-  event: CloudEventEnvelope<BehavioralProbingPayload>;
-  replayed: boolean;
+export async function listPlans(principal: AuthenticatedPrincipal, query: z.infer<typeof filters>) {
+  const { tenantId, actorId } = principal;
+  const { status, q, cursor } = query;
+  const scope = computeSha256Hex({tenantId, actorId, status: status ?? null, q: q ?? null});
+  const after = cursor ? pageCursor(cursor,scope) : null;
+  const limit = Number(query.limit);
+  const { supabaseAdmin } = await import("@/lib/supabase/admin");
+  let read = supabaseAdmin.from("rj_interview_core_f06_state_f06")
+    .select("id,tenant_id,actor_id,status,version,payload_json,audit_checksum,created_at,updated_at")
+    .eq("tenant_id",tenantId).eq("actor_id",actorId);
+  if (status) read = read.eq("status",status);
+  if (q) read = read.ilike("payload_json->>competency", "%" + q.replace(/[\\%_]/g, "\\$&") + "%");
+  if (after) read = read.or("updated_at.lt." + after.at + ",and(updated_at.eq." + after.at + ",id.lt." + after.id + ")");
+  const { data, error } = await read.order("updated_at",{ascending:false}).order("id",{ascending:false}).limit(limit+1);
+  if (error || !data) throw new DomainError("UNAVAILABLE","Could not load your plans.",503);
+  const rows = data.slice(0,limit);
+  const last = rows.at(-1);
+  return { data: rows, count: rows.length, nextCursor: last && data.length > limit
+    ? Buffer.from(JSON.stringify({v:1,at:last.updated_at,id:last.id,scope})).toString("base64url") : null };
 }
 
-export interface AdvanceBehavioralProbingResult {
-  row: CoreStateRow<BehavioralProbingPayload>;
-  event: CloudEventEnvelope<BehavioralProbingPayload>;
+export async function ownedPlan(principal: AuthenticatedPrincipal, id: string) {
+  const row = await repository.findById(principal.tenantId, z.uuid().parse(id));
+  if (!row || row.actor_id !== principal.actorId) throw new DomainError("NOT_FOUND","Plan not found.",404);
+  return row;
 }
 
-export class BehavioralFollowUpProbingService {
-  private readonly repository: CoreStateRepository<BehavioralProbingPayload>;
-  private readonly circuitBreaker: TenantCircuitBreaker;
-  private readonly rateLimiter: TenantTokenBucketLimiter;
+function result(row: PlanRow, replayed: boolean) {
+  const event = buildCloudEvent({
+    source, type: BEHAVIORAL_PROBING_EVENT_TYPE, subject: row.id,
+    tenantId: row.tenant_id, auditChecksum: row.audit_checksum,
+    data: { planId: row.payload_json.plan.planId, version: row.version, status: row.status },
+  });
+  return {data:row,event,replayed};
+}
 
-  constructor(deps: BehavioralFollowUpProbingServiceDeps) {
-    this.repository = deps.repository;
-    this.circuitBreaker = deps.circuitBreaker ?? new TenantCircuitBreaker();
-    this.rateLimiter = deps.rateLimiter ?? new TenantTokenBucketLimiter();
+async function candidates(actor: AuthenticatedPrincipal, competency: string, text: string, degraded = false) {
+  if (degraded) return { degraded: true, sources: [] };
+  try {
+    const sources = await retrieveProbes(actor.tenantId,actor.actorId,competency,text);
+    return { degraded:false, sources };
+  } catch {
+    return { degraded:true, sources:[] };
   }
+}
 
-  private enforceRateLimit(tenantId: string): void {
-    const decision = this.rateLimiter.consume(tenantId, 1);
-    if (!decision.allowed) {
-      throw new DomainError(
-        "RATE_LIMIT_EXCEEDED",
-        "Per-tenant rate limit exceeded for behavioral follow-up probing.",
-        429,
-        {
-          remaining: decision.remaining,
-          retryAfterSeconds: decision.retryAfterSeconds,
-        },
-      );
-    }
+export async function createPlan(actor: AuthenticatedPrincipal, raw: unknown, key: string | null) {
+  const input = CreateBehavioralProbingSchema.parse(raw);
+  const { tenantId, actorId } = actor;
+  // A caller may narrow the public corpus, never grant itself a private audience.
+  if (input.accessBitmapTags?.some(tag => tag !== "standard" && tag !== "public")) {
+    throw new DomainError("FORBIDDEN_SOURCE","Unsupported source scope.",403);
   }
+  const fingerprint = computeSha256Hex({tenantId, actorId, input});
+  const idempotency = key === null ? fingerprint : z.string().trim().min(1).max(200).parse(key);
+  const { degraded, sources } = await candidates(actor,input.competency,
+    [input.candidateAnswer,...input.candidateSignals].join(" "),input.simulateDegraded);
+  const payload = planBehavioralProbes(input,degraded,"SEARCH_UNAVAILABLE",sources);
+  const status = degraded ? "DEGRADED" : "COMPLETED";
+  const id = randomUUID();
+  const {row,replayed} = await repository.insertWithUsage({
+    id, tenant_id:tenantId, actor_id:actorId, idempotency_key:idempotency,
+    status, payload_json:payload, audit_checksum:computeSha256Hex({tenantId,actorId,id,version:1,status,payload}),
+  }, {units:1,eventType:BEHAVIORAL_PROBING_EVENT_TYPE,requestFingerprint:fingerprint});
+  return result(row,replayed);
+}
 
-  private resolveDegradedState(
-    tenantId: string,
-    simulateDegraded?: boolean,
-  ): { degradedMode: boolean; fallbackReason?: string } {
-    if (simulateDegraded) {
-      return {
-        degradedMode: true,
-        fallbackReason: "SIMULATED_DEGRADED_MODE",
-      };
-    }
-    if (this.circuitBreaker.isOpen(tenantId)) {
-      return {
-        degradedMode: true,
-        fallbackReason: "TENANT_CIRCUIT_BREAKER_OPEN",
-      };
-    }
-    return { degradedMode: false };
-  }
+async function mutate(actor: AuthenticatedPrincipal, row: PlanRow, payload: BehavioralProbingPayload | null) {
+  const { supabaseAdmin } = await import("@/lib/supabase/admin");
+  const status = payload?.degradedMode ? "DEGRADED" : "COMPLETED";
+  const {data,error} = await supabaseAdmin.rpc("r04_f06_mutate",{
+    p_tenant:actor.tenantId,p_actor:actor.actorId,p_id:row.id,p_version:row.version,
+    p_payload:payload,p_status:status,p_units:1,
+    p_checksum:computeSha256Hex({previous:row.audit_checksum,id:row.id,version:row.version+1,status,payload}),
+  });
+  if (error?.code === "P0409") throw new DomainError("VERSION_CONFLICT","Reload the plan before retrying.",409);
+  if (error?.code === "42501") throw new DomainError("FORBIDDEN","Workspace permission required.",403);
+  if (error || !data) throw new DomainError("WRITE_FAILED","Could not save the change.",503);
+  return data;
+}
 
-  async createPlan(
-    principal: AuthenticatedPrincipal,
-    rawInput: unknown,
-    idempotencyKey?: string,
-  ): Promise<CreateBehavioralProbingResult> {
-    this.enforceRateLimit(principal.tenantId);
+export async function advancePlan(actor: AuthenticatedPrincipal, raw: unknown) {
+  const input = UpdateBehavioralProbingSchema.parse(raw);
+  if (!input.candidateFollowUpAnswer && input.reviewerNotes === undefined)
+    throw new DomainError("EMPTY_UPDATE","Supply an answer or notes.",400);
+  const row = await ownedPlan(actor,input.id);
+  if (row.version !== input.expectedVersion) throw new DomainError("VERSION_CONFLICT","Reload the plan before retrying.",409);
+  const current = row.payload_json;
+  if (current.followUpHistory.length >= 64) throw new DomainError("ROUND_LIMIT","Start a new plan.",409);
+  const {degraded,sources} = await candidates(actor,current.competency,
+    [input.candidateFollowUpAnswer,current.candidateAnswer,...current.candidateSignals].join(" "),input.simulateDegraded);
+  const payload = advanceBehavioralProbes(current,input,degraded,"SEARCH_UNAVAILABLE",sources);
+  return result(await mutate(actor,row,payload),false);
+}
 
-    const parsed = CreateBehavioralProbingSchema.safeParse(rawInput);
-    if (!parsed.success) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Invalid behavioral follow-up probing input.",
-        400,
-        { issues: parsed.error.issues },
-      );
-    }
-
-    const input = parsed.data;
-    const trimmedKey = idempotencyKey?.trim();
-    const resolvedIdempotencyKey =
-      trimmedKey && trimmedKey.length > 0
-        ? trimmedKey
-        : computeSha256Hex({
-            featureId: BEHAVIORAL_PROBING_FEATURE_ID,
-            tenantId: principal.tenantId,
-            sessionId: input.sessionId,
-            competency: input.competency,
-            candidateAnswer: input.candidateAnswer,
-          });
-
-    const existing = await this.repository.findByIdempotencyKey(
-      principal.tenantId,
-      resolvedIdempotencyKey,
-    );
-    if (existing) {
-      const event = buildCloudEvent<BehavioralProbingPayload>({
-        source: BEHAVIORAL_PROBING_EVENT_SOURCE,
-        type: BEHAVIORAL_PROBING_EVENT_TYPE,
-        subject: existing.id,
-        tenantId: principal.tenantId,
-        auditChecksum: existing.audit_checksum,
-        data: existing.payload_json,
-      });
-      return { row: existing, event, replayed: true };
-    }
-
-    const { degradedMode, fallbackReason } = this.resolveDegradedState(
-      principal.tenantId,
-      input.simulateDegraded,
-    );
-
-    const payload = planBehavioralProbes(input, degradedMode, fallbackReason);
-    const status: CoreExecutionStatus = degradedMode ? "DEGRADED" : "COMPLETED";
-    const id = crypto.randomUUID();
-    const auditChecksum = computeSha256Hex({
-      featureId: BEHAVIORAL_PROBING_FEATURE_ID,
-      tenantId: principal.tenantId,
-      actorId: principal.actorId,
-      id,
-      idempotencyKey: resolvedIdempotencyKey,
-      status,
-      payload,
-    });
-
-    let inserted: CoreStateRow<BehavioralProbingPayload>;
-    try {
-      inserted = await this.repository.insert({
-        id,
-        tenant_id: principal.tenantId,
-        actor_id: principal.actorId,
-        idempotency_key: resolvedIdempotencyKey,
-        status,
-        payload_json: payload,
-        audit_checksum: auditChecksum,
-      });
-      if (!degradedMode) {
-        this.circuitBreaker.recordSuccess(principal.tenantId);
-      }
-    } catch (error) {
-      this.circuitBreaker.recordFailure(principal.tenantId);
-      throw error;
-    }
-
-    await this.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: BEHAVIORAL_PROBING_FEATURE_ID,
-      resource_id: inserted.id,
-      units_consumed: Math.max(1, payload.plan.rankedProbes.length),
-      event_type: BEHAVIORAL_PROBING_EVENT_TYPE,
-      audit_checksum: auditChecksum,
-    });
-
-    const event = buildCloudEvent<BehavioralProbingPayload>({
-      source: BEHAVIORAL_PROBING_EVENT_SOURCE,
-      type: BEHAVIORAL_PROBING_EVENT_TYPE,
-      subject: inserted.id,
-      tenantId: principal.tenantId,
-      auditChecksum,
-      data: inserted.payload_json,
-    });
-
-    return { row: inserted, event, replayed: false };
-  }
-
-  async list(
-    principal: AuthenticatedPrincipal,
-    limit = 50,
-  ): Promise<CoreStateRow<BehavioralProbingPayload>[]> {
-    this.enforceRateLimit(principal.tenantId);
-    const safeLimit = Number.isFinite(limit)
-      ? Math.min(Math.max(1, Math.trunc(limit)), 100)
-      : 50;
-    return this.repository.listByTenant(principal.tenantId, safeLimit);
-  }
-
-  async getById(
-    principal: AuthenticatedPrincipal,
-    id: string,
-  ): Promise<CoreStateRow<BehavioralProbingPayload>> {
-    this.enforceRateLimit(principal.tenantId);
-
-    const parsed = DeleteBehavioralProbingSchema.safeParse({ id });
-    if (!parsed.success) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Invalid behavioral probing plan identifier.",
-        400,
-        { issues: parsed.error.issues },
-      );
-    }
-
-    const row = await this.repository.findById(
-      principal.tenantId,
-      parsed.data.id,
-    );
-    if (!row) {
-      throw new DomainError(
-        "NOT_FOUND",
-        "Behavioral follow-up probing plan not found.",
-        404,
-      );
-    }
-    return row;
-  }
-
-  async advancePlan(
-    principal: AuthenticatedPrincipal,
-    rawInput: unknown,
-  ): Promise<AdvanceBehavioralProbingResult> {
-    this.enforceRateLimit(principal.tenantId);
-
-    const parsed = UpdateBehavioralProbingSchema.safeParse(rawInput);
-    if (!parsed.success) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Invalid behavioral follow-up probing update input.",
-        400,
-        { issues: parsed.error.issues },
-      );
-    }
-
-    const input = parsed.data;
-    const existing = await this.repository.findById(
-      principal.tenantId,
-      input.id,
-    );
-    if (!existing) {
-      throw new DomainError(
-        "NOT_FOUND",
-        "Behavioral follow-up probing plan not found.",
-        404,
-      );
-    }
-
-    if (existing.version !== input.expectedVersion) {
-      throw new DomainError(
-        "VERSION_CONFLICT",
-        `Expected version ${input.expectedVersion}, but current version is ${existing.version}.`,
-        409,
-        {
-          expectedVersion: input.expectedVersion,
-          currentVersion: existing.version,
-        },
-      );
-    }
-
-    const { degradedMode, fallbackReason } = this.resolveDegradedState(
-      principal.tenantId,
-      input.simulateDegraded,
-    );
-
-    const updatedPayload = advanceBehavioralProbes(
-      existing.payload_json,
-      input,
-      degradedMode,
-      fallbackReason,
-    );
-    const status: CoreExecutionStatus = degradedMode ? "DEGRADED" : "COMPLETED";
-    const auditChecksum = computeSha256Hex({
-      featureId: BEHAVIORAL_PROBING_FEATURE_ID,
-      tenantId: principal.tenantId,
-      actorId: principal.actorId,
-      id: existing.id,
-      version: input.expectedVersion + 1,
-      status,
-      payload: updatedPayload,
-    });
-
-    let updated: CoreStateRow<BehavioralProbingPayload> | null;
-    try {
-      updated = await this.repository.updateWithOptimisticLock({
-        tenantId: principal.tenantId,
-        id: input.id,
-        expectedVersion: input.expectedVersion,
-        status,
-        payload_json: updatedPayload,
-        audit_checksum: auditChecksum,
-      });
-      if (!degradedMode) {
-        this.circuitBreaker.recordSuccess(principal.tenantId);
-      }
-    } catch (error) {
-      this.circuitBreaker.recordFailure(principal.tenantId);
-      throw error;
-    }
-
-    if (!updated) {
-      throw new DomainError(
-        "VERSION_CONFLICT",
-        "Behavioral follow-up probing plan was modified concurrently.",
-        409,
-        { expectedVersion: input.expectedVersion },
-      );
-    }
-
-    await this.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: BEHAVIORAL_PROBING_FEATURE_ID,
-      resource_id: updated.id,
-      units_consumed: Math.max(1, updatedPayload.plan.rankedProbes.length),
-      event_type: BEHAVIORAL_PROBING_EVENT_TYPE,
-      audit_checksum: auditChecksum,
-    });
-
-    const event = buildCloudEvent<BehavioralProbingPayload>({
-      source: BEHAVIORAL_PROBING_EVENT_SOURCE,
-      type: BEHAVIORAL_PROBING_EVENT_TYPE,
-      subject: updated.id,
-      tenantId: principal.tenantId,
-      auditChecksum,
-      data: updated.payload_json,
-    });
-
-    return { row: updated, event };
-  }
-
-  async remove(
-    principal: AuthenticatedPrincipal,
-    id: string,
-  ): Promise<{ deleted: true; id: string }> {
-    this.enforceRateLimit(principal.tenantId);
-
-    const parsed = DeleteBehavioralProbingSchema.safeParse({ id });
-    if (!parsed.success) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Invalid behavioral probing plan identifier.",
-        400,
-        { issues: parsed.error.issues },
-      );
-    }
-
-    const deleted = await this.repository.deleteById(
-      principal.tenantId,
-      parsed.data.id,
-    );
-    if (!deleted) {
-      throw new DomainError(
-        "NOT_FOUND",
-        "Behavioral follow-up probing plan not found.",
-        404,
-      );
-    }
-
-    const auditChecksum = computeSha256Hex({
-      featureId: BEHAVIORAL_PROBING_FEATURE_ID,
-      tenantId: principal.tenantId,
-      actorId: principal.actorId,
-      id: parsed.data.id,
-      action: "DELETE",
-    });
-
-    await this.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: BEHAVIORAL_PROBING_FEATURE_ID,
-      resource_id: parsed.data.id,
-      units_consumed: 1,
-      event_type: `${BEHAVIORAL_PROBING_EVENT_TYPE}.deleted`,
-      audit_checksum: auditChecksum,
-    });
-
-    return { deleted: true, id: parsed.data.id };
-  }
+export async function removePlan(actor: AuthenticatedPrincipal, id: string, revision: string | null) {
+  const row = await ownedPlan(actor,id);
+  if (revision !== null && z.coerce.number().int().positive().parse(revision) !== row.version)
+    throw new DomainError("VERSION_CONFLICT","Reload the plan before deleting.",409);
+  await mutate(actor,row,null);
+  return {deleted:true,id};
 }

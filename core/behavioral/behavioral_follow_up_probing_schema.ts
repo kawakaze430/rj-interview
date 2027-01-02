@@ -9,7 +9,8 @@ export const StarDimensionSchema = z.enum([
 
 export type StarDimension = z.infer<typeof StarDimensionSchema>;
 
-export const CreateBehavioralProbingSchema = z.object({
+export const CreateBehavioralProbingSchema = z.strictObject({
+  schemaVersion: z.literal(1).optional(),
   sessionId: z.string().trim().min(1).max(128),
   candidateAnswer: z.string().trim().min(10).max(16000),
   competency: z.string().trim().min(1).max(128),
@@ -19,7 +20,8 @@ export const CreateBehavioralProbingSchema = z.object({
   simulateDegraded: z.boolean().optional(),
 });
 
-export const UpdateBehavioralProbingSchema = z.object({
+export const UpdateBehavioralProbingSchema = z.strictObject({
+  schemaVersion: z.literal(1).optional(),
   id: z.string().uuid(),
   expectedVersion: z.number().int().positive(),
   candidateFollowUpAnswer: z.string().trim().min(1).max(16000).optional(),
@@ -27,7 +29,8 @@ export const UpdateBehavioralProbingSchema = z.object({
   simulateDegraded: z.boolean().optional(),
 });
 
-export const DeleteBehavioralProbingSchema = z.object({
+export const DeleteBehavioralProbingSchema = z.strictObject({
+  schemaVersion: z.literal(1).optional(),
   id: z.string().uuid(),
 });
 
@@ -51,6 +54,7 @@ export interface RankedProbeQuestion {
   rationale: string;
   lexicalRank: number;
   starGapRank: number;
+  semanticRank: number;
   rrfScore: number;
   accessTags: string[];
 }

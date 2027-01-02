@@ -1,8 +1,8 @@
 import {
   computeSha256Hex,
-  type CoreStateRepository,
+  TenantCircuitBreaker,
 } from "../shared/production_kernel";
-import { createSupabaseStateRepository } from "../shared/supabase_state_repository";
+import { createAtomicUsageStateRepository } from "../shared/supabase_state_repository";
 import type {
   BehavioralProbePlan,
   BehavioralProbingPayload,
@@ -15,7 +15,7 @@ import type {
   UpdateBehavioralProbingInput,
 } from "./behavioral_follow_up_probing_schema";
 
-interface ProbeBankEntry {
+export interface ProbeBankEntry {
   probeId: string;
   competency: string;
   targetDimension: StarDimension;
@@ -26,8 +26,8 @@ interface ProbeBankEntry {
 }
 
 const RRF_CONSTANT_K = 60;
-const MAX_MEMORY_BOUND_BYTES = 65_536;
-const ESTIMATED_BYTES_PER_CANDIDATE = 512;
+const MAX_MEMORY_BOUND_BYTES = 512 * 1024 * 1024;
+const ESTIMATED_BYTES_PER_CANDIDATE = 8192;
 
 const PROBE_BANK: readonly ProbeBankEntry[] = [
   {
@@ -415,18 +415,18 @@ function analyzeStarCoverage(
 function applyPredicatePushdown(
   competency: string,
   accessBitmapTags: readonly string[],
+  bank: readonly ProbeBankEntry[],
 ): { candidates: ProbeBankEntry[]; activeBitmap: string[] } {
   const normalizedComp = normalizeToken(competency);
   const normalizedBitmap = accessBitmapTags
     .map((tag) => normalizeToken(tag))
     .filter((tag) => tag.length > 0);
 
-  const compFiltered = PROBE_BANK.filter(
+  const compFiltered = bank.filter(
     (entry) =>
       entry.competency === normalizedComp || entry.competency === "general",
   );
-  const baseCandidates =
-    compFiltered.length > 0 ? compFiltered : PROBE_BANK.slice();
+  const baseCandidates = compFiltered;
 
   if (normalizedBitmap.length === 0) {
     return { candidates: baseCandidates, activeBitmap: [] };
@@ -441,18 +441,7 @@ function applyPredicatePushdown(
     return false;
   });
 
-  if (bitmapFiltered.length > 0) {
-    return { candidates: bitmapFiltered, activeBitmap: normalizedBitmap };
-  }
-
-  // Fallback to standard-tagged candidates if the caller's bitmap intersected nothing.
-  const standardFallback = baseCandidates.filter(
-    (entry) => entry.accessTags.indexOf("standard") !== -1,
-  );
-  return {
-    candidates: standardFallback.length > 0 ? standardFallback : baseCandidates,
-    activeBitmap: normalizedBitmap,
-  };
+  return { candidates: bitmapFiltered, activeBitmap: normalizedBitmap };
 }
 
 function computeLexicalRelevance(
@@ -487,6 +476,7 @@ function getDimensionCoverage(
 }
 
 function buildProbePlan(params: {
+  sources: readonly ProbeBankEntry[];
   sessionId: string;
   competency: string;
   combinedAnswer: string;
@@ -500,9 +490,11 @@ function buildProbePlan(params: {
     params.combinedAnswer,
     params.candidateSignals,
   );
+  const bank = [...PROBE_BANK, ...params.sources];
   const { candidates, activeBitmap } = applyPredicatePushdown(
     params.competency,
     params.accessBitmapTags,
+    bank,
   );
 
   const normalizedComp = normalizeToken(params.competency);
@@ -540,13 +532,22 @@ function buildProbePlan(params: {
     starGapRankMap[starGapScored[i].entry.probeId] = i + 1;
   }
 
+  const intent = concepts(answerTokens);
+  const semantic = candidates.map(entry => {
+    const vector = concepts([...entry.keywords, ...tokenizeText(entry.question)]);
+    const overlap = vector.filter(term => intent.includes(term)).length;
+    return { entry, score: overlap / Math.sqrt(Math.max(1, intent.length * vector.length)) };
+  }).sort((a,b) => b.score - a.score || a.entry.probeId.localeCompare(b.entry.probeId));
+
   const fused: RankedProbeQuestion[] = candidates.map((entry) => {
     const lexicalRank = lexicalRankMap[entry.probeId] ?? candidates.length;
     const starGapRank = starGapRankMap[entry.probeId] ?? candidates.length;
+    const semanticRank = semantic.findIndex(item => item.entry === entry) + 1;
     const rrfScore = Number(
       (
         1 / (RRF_CONSTANT_K + lexicalRank) +
-        1 / (RRF_CONSTANT_K + starGapRank)
+        1 / (RRF_CONSTANT_K + starGapRank) +
+        (semantic[semanticRank - 1].score > 0 ? 1 / (RRF_CONSTANT_K + semanticRank) : 0)
       ).toFixed(6),
     );
     return {
@@ -557,6 +558,7 @@ function buildProbePlan(params: {
       rationale: entry.rationale,
       lexicalRank,
       starGapRank,
+      semanticRank,
       rrfScore,
       accessTags: entry.accessTags.slice(),
     };
@@ -572,7 +574,7 @@ function buildProbePlan(params: {
     : params.maxFollowUps;
   const rankedProbes = fused.slice(0, effectiveLimit);
 
-  const totalBankSize = PROBE_BANK.length;
+  const totalBankSize = bank.length;
   const postPredicateCount = candidates.length;
   const predicatePushdownRatio = Number(
     (postPredicateCount / Math.max(1, totalBankSize)).toFixed(4),
@@ -619,8 +621,8 @@ function buildProbePlan(params: {
   };
 }
 
-export function createBehavioralProbingSupabaseRepository(): CoreStateRepository<BehavioralProbingPayload> {
-  return createSupabaseStateRepository<BehavioralProbingPayload>(
+export function createBehavioralProbingSupabaseRepository() {
+  return createAtomicUsageStateRepository<BehavioralProbingPayload>(
     "rj_interview_core_f06_state_f06",
   );
 }
@@ -629,9 +631,11 @@ export function planBehavioralProbes(
   input: CreateBehavioralProbingInput,
   degradedMode: boolean,
   fallbackReason?: string,
+  sources: readonly ProbeBankEntry[] = [],
 ): BehavioralProbingPayload {
   const accessBitmapTags = input.accessBitmapTags ?? [];
   const plan = buildProbePlan({
+    sources,
     sessionId: input.sessionId,
     competency: input.competency,
     combinedAnswer: input.candidateAnswer,
@@ -663,6 +667,7 @@ export function advanceBehavioralProbes(
   input: UpdateBehavioralProbingInput,
   degradedMode: boolean,
   fallbackReason?: string,
+  sources: readonly ProbeBankEntry[] = [],
 ): BehavioralProbingPayload {
   const nextHistory: ProbingFollowUpEntry[] = existing.followUpHistory.slice();
   if (
@@ -686,6 +691,7 @@ export function advanceBehavioralProbes(
   }
 
   const updatedPlan = buildProbePlan({
+    sources,
     sessionId: existing.sessionId,
     competency: existing.competency,
     combinedAnswer: answerSegments.join("\n"),
@@ -713,4 +719,41 @@ export function advanceBehavioralProbes(
     degradedMode,
     fallbackReason: updatedPlan.fallbackReason,
   };
+}
+
+const RELATED = [
+  ["incident", "outage", "failure", "downtime", "recovery", "reliability"],
+  ["latency", "slow", "performance", "throughput", "speed", "delay"],
+  ["stakeholder", "team", "collaboration", "alignment", "influence"],
+  ["conflict", "tension", "pushback", "disagreement", "negotiated"],
+  ["owner", "owned", "accountable", "responsible", "ownership", "mandate"],
+  ["metric", "measured", "result", "outcome", "impact", "percent"],
+  ["risk", "constraint", "tradeoff", "priority", "deadline"],
+  ["automated", "automation", "guardrail", "prevention", "runbook"],
+];
+
+function concepts(tokens: readonly string[]) {
+  return RELATED.filter(group => group.some(term => tokens.includes(term))).map(group => group[0]);
+}
+
+const retrieval = TenantCircuitBreaker.shared("behavioral.probe_search");
+
+export async function retrieveProbes(
+  tenantId: string, actorId: string, competency: string, evidence: string,
+): Promise<ProbeBankEntry[]> {
+  return retrieval.run(tenantId, async () => {
+    const { supabaseAdmin } = await import("@/lib/supabase/admin");
+    const terms = tokenizeText(evidence).slice(0, 64);
+    const expanded = RELATED.filter(group => group.some(word => terms.includes(word))).flat();
+    const { data, error } = await supabaseAdmin.rpc("r04_f06_probe_search", {
+      p_tenant: tenantId, p_actor: actorId, p_competency: normalizeToken(competency),
+      p_terms: terms, p_related: expanded,
+    }).abortSignal(AbortSignal.timeout(350));
+    if (error || !Array.isArray(data)) throw new Error("Question search unavailable");
+    return data.map(row => ({
+      probeId: "private-" + row.id, competency: row.competency, question: row.question,
+      targetDimension: row.dimension, rationale: row.rationale,
+      keywords: tokenizeText(row.question + " " + row.rationale), accessTags: ["standard"],
+    }));
+  });
 }

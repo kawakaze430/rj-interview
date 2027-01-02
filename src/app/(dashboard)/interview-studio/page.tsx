@@ -1,5 +1,7 @@
 import { Batch1StudioClient } from "@/components/interview-studio/batch1-studio-client";
 
+import { MockCoachPanel } from "@/components/interview-studio/mock-coach-panel";
+
 export const metadata = {
   title: "Core Interview Studio | RJ Interview",
   description:
@@ -7,5 +9,10 @@ export const metadata = {
 };
 
 export default function InterviewStudioPage() {
-  return <Batch1StudioClient />;
+  return (
+    <>
+      <MockCoachPanel />
+      <Batch1StudioClient />
+    </>
+  );
 }
