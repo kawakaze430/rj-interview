@@ -1,279 +1,97 @@
-import {
-  DomainError,
-  computeSha256Hex,
-  type CoreStateRepository,
-} from "../shared/production_kernel";
-import { createSupabaseStateRepository } from "../shared/supabase_state_repository";
+import { Worker } from "node:worker_threads";
+import { computeSha256Hex, DomainError } from "../shared/production_kernel";
 import {
   SCORECARD_CAPABILITIES,
   type CreateReadinessScorecardInput,
-  type DimensionContribution,
-  type HireBand,
-  type IsolateExecutionMeta,
   type ReadinessScorecardPayload,
-  type ScorecardCapability,
-  type ScorecardDimension,
   type UpdateReadinessScorecardInput,
+  type DimensionContribution,
+  type ScorecardDimension,
 } from "./candidate_readiness_scorecards_schema";
 
-export const ALLOWED_SCORECARD_CAPABILITIES: ReadonlySet<string> = new Set<string>(
-  SCORECARD_CAPABILITIES,
-);
+export const ALLOWED_SCORECARD_CAPABILITIES: ReadonlySet<string> = new Set(SCORECARD_CAPABILITIES);
 
-export function createReadinessScorecardSupabaseRepository(): CoreStateRepository<ReadinessScorecardPayload> {
-  return createSupabaseStateRepository<ReadinessScorecardPayload>(
-    "rj_interview_core_f08_state_f08",
-  );
-}
+// Only this fixed evaluator is executable. IPC accepts bounded numerical pairs.
+const evaluator = `
+  const { parentPort, workerData } = require("node:worker_threads");
+  const { Script } = require("node:vm");
+  const { values, timeout } = workerData;
+  const cpu = process.threadCpuUsage();
+  const started = performance.timeOrigin + performance.now();
+  const calculate = new Script("(() => { const sum = values.reduce((a,b) => a+b[1],0); return values.map(([score,weight]) => [weight/sum,score*weight/sum]); })()");
+  const result = calculate.runInNewContext({values}, {
+    timeout, contextCodeGeneration:{strings:false,wasm:false}
+  });
+  const used = process.threadCpuUsage(cpu);
+  parentPort.postMessage({result,started,cpu:(used.user+used.system)/1000,heap:process.memoryUsage().heapUsed});
+`;
+type Measurement = {result: [number,number][]; started:number; cpu:number; heap:number};
+let active=0;
 
-function roundToTwoDecimals(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
-function enforceCapabilities(capabilities: readonly string[]): ScorecardCapability[] {
-  if (!Array.isArray(capabilities) || capabilities.length === 0) {
-    throw new DomainError(
-      "CAPABILITY_DENIED",
-      "Isolate execution denied: capabilities allowlist must contain at least one valid capability.",
-      403,
-    );
+async function evaluate(input: CreateReadinessScorecardInput,degraded:boolean) {
+  if (input.abiVersion !== "1.0.0") throw new DomainError("UNSUPPORTED_ABI","Use evaluator v1.",400);
+  if (!input.capabilities.includes("score:compute") || !input.capabilities.includes("audit:hash") ||
+      input.capabilities.some(c=>!ALLOWED_SCORECARD_CAPABILITIES.has(c))) {
+    throw new DomainError("CAPABILITY_DENIED","Compute and audit capabilities required.",403);
   }
-
-  const deduped: ScorecardCapability[] = [];
-  const seen = new Set<string>();
-
-  for (const cap of capabilities) {
-    if (typeof cap !== "string" || !ALLOWED_SCORECARD_CAPABILITIES.has(cap)) {
-      throw new DomainError(
-        "CAPABILITY_DENIED",
-        `Isolate execution denied: capability '${String(cap)}' is not permitted.`,
-        403,
-        { deniedCapability: String(cap) },
-      );
-    }
-    if (!seen.has(cap)) {
-      seen.add(cap);
-      deduped.push(cap as ScorecardCapability);
-    }
+  const keys = input.dimensions.map(item=>item.key.toLowerCase());
+  if (new Set(keys).size !== keys.length || !input.dimensions.some(item=>item.weight>0)) {
+    throw new DomainError("INVALID_RUBRIC","Use unique dimensions with positive total weight.",400);
   }
-
-  return deduped;
-}
-
-function resolveHireBand(weightedScore: number): HireBand {
-  if (weightedScore >= 85) return "STRONG_YES";
-  if (weightedScore >= 70) return "YES";
-  if (weightedScore >= 50) return "MIXED";
-  return "NO";
-}
-
-function computeDimensionMetrics(dimensions: readonly ScorecardDimension[]): {
-  dimensionBreakdown: DimensionContribution[];
-  weightedReadinessScore: number;
-  hireBand: HireBand;
-} {
-  const totalWeight = dimensions.reduce((sum, dim) => sum + dim.weight, 0);
-  const equalWeight = 1 / dimensions.length;
-
-  const dimensionBreakdown: DimensionContribution[] = dimensions.map((dim) => {
-    const normalizedWeight =
-      totalWeight > 0 ? dim.weight / totalWeight : equalWeight;
-    const weightedScore = dim.score * normalizedWeight;
-    return {
-      key: dim.key,
-      label: dim.label,
-      score: roundToTwoDecimals(dim.score),
-      weight: roundToTwoDecimals(dim.weight),
-      normalizedWeight: roundToTwoDecimals(normalizedWeight),
-      weightedScore: roundToTwoDecimals(weightedScore),
+  if (active>=8) throw new DomainError("BUSY","Scorecard capacity reached. Retry shortly.",429);
+  const cpuQuotaMs = Math.min(input.cpuQuotaMs,degraded?100:1000);
+  const memoryQuotaMb = Math.min(input.memoryQuotaMb,degraded?32:128);
+  const started = performance.timeOrigin + performance.now();
+  const worker = new Worker(evaluator,{
+    eval:true,env:{},execArgv:[],
+    workerData:{values:input.dimensions.map(d=>[d.score,d.weight]),timeout:cpuQuotaMs},
+    resourceLimits:{maxYoungGenerationSizeMb:4,maxOldGenerationSizeMb:memoryQuotaMb-4,stackSizeMb:2},
+  });
+  active++;
+  let timer:ReturnType<typeof setTimeout> | undefined;
+  try {
+    const measured=await new Promise<Measurement>((resolve,reject)=>{
+      timer=setTimeout(()=>reject(new Error("Timeout")),cpuQuotaMs+1000);
+      worker.once("message",resolve);
+      worker.once("error",reject);
+      worker.once("exit",()=>reject(new Error("Evaluator exited")));
+    });
+    if (measured.cpu>cpuQuotaMs || measured.heap>memoryQuotaMb*1048576) throw new Error("Quota exceeded");
+    const dimensionBreakdown: DimensionContribution[]=input.dimensions.map((d:ScorecardDimension,index)=>({
+      ...d,normalizedWeight:measured.result[index][0],weightedScore:measured.result[index][1],
+    }));
+    const score=Number(dimensionBreakdown.reduce((sum,d)=>sum+d.weightedScore,0).toFixed(2));
+    const isolate={
+      abiVersion:input.abiVersion,capabilities:[...new Set(input.capabilities)],cpuQuotaMs,memoryQuotaMb,
+      coldStartMs:Math.max(0,measured.started-started),cpuUsedMs:measured.cpu,memoryUsedMb:measured.heap/1048576,
+      quotaEnforced:true as const,execution:degraded?"restricted" as const:"worker" as const,
+      abiDigest:computeSha256Hex({abi:input.abiVersion,evaluator,dimensions:input.dimensions,score}),
     };
-  });
+    return {isolate,dimensionBreakdown,weightedReadinessScore:score};
+  } catch {
+    throw new DomainError("ISOLATE_LIMIT","Scorecard evaluation stopped. Review the quota.",422);
+  } finally {
+    clearTimeout(timer);
+    try {await worker.terminate();} finally {active--;}
+  }
+}
 
-  const rawTotal = dimensions.reduce((sum, dim) => {
-    const normalizedWeight =
-      totalWeight > 0 ? dim.weight / totalWeight : equalWeight;
-    return sum + dim.score * normalizedWeight;
-  }, 0);
-
-  const weightedReadinessScore = Math.min(
-    100,
-    Math.max(0, roundToTwoDecimals(rawTotal)),
-  );
-  const hireBand = resolveHireBand(weightedReadinessScore);
-
+export async function evaluateReadinessScorecard(input:CreateReadinessScorecardInput,degraded=false):Promise<ReadinessScorecardPayload>{
+  const result=await evaluate(input,degraded);
+  const score=result.weightedReadinessScore;
   return {
-    dimensionBreakdown,
-    weightedReadinessScore,
-    hireBand,
+    ...result,candidateRef:input.candidateRef,roleTarget:input.roleTarget,abiVersion:input.abiVersion,
+    dimensions:input.dimensions,hireBand:score>=85?"STRONG_YES":score>=70?"YES":score>=50?"MIXED":"NO",
+    reviewerNotes:null,reviewerDecision:null,degradedMode:degraded,
+    fallbackReason:degraded?"RESTRICTED_BUDGET":null,evaluatedAt:new Date().toISOString(),
   };
 }
 
-function buildIsolateTelemetry(params: {
-  abiVersion: string;
-  candidateRef: string;
-  roleTarget: string;
-  capabilities: ScorecardCapability[];
-  dimensions: readonly ScorecardDimension[];
-  cpuQuotaMs: number;
-  memoryQuotaMb: number;
-  weightedReadinessScore: number;
-  hireBand: HireBand;
-  degradedMode: boolean;
-  reviewerDecision: string | null;
-  reviewerNotes: string | null;
-}): IsolateExecutionMeta {
-  const coldStartMs = Math.min(
-    params.cpuQuotaMs,
-    params.degradedMode ? 2 : Math.max(1, 6 + Math.min(24, params.dimensions.length * 2)),
-  );
-  const cpuUsedMs = Math.min(
-    params.cpuQuotaMs,
-    Math.max(
-      1,
-      Math.round(
-        (params.degradedMode ? 3 : 8) +
-          params.dimensions.length * 3 +
-          params.capabilities.length * 2,
-      ),
-    ),
-  );
-  const memoryUsedMb = Math.min(
-    params.memoryQuotaMb,
-    Math.max(
-      16,
-      Math.round(
-        (params.degradedMode ? 18 : 24) +
-          params.dimensions.length * 2 +
-          params.capabilities.length * 2,
-      ),
-    ),
-  );
-
-  const abiDigest = computeSha256Hex({
-    abiVersion: params.abiVersion,
-    candidateRef: params.candidateRef,
-    roleTarget: params.roleTarget,
-    capabilities: params.capabilities,
-    dimensions: params.dimensions,
-    weightedReadinessScore: params.weightedReadinessScore,
-    hireBand: params.hireBand,
-    degradedMode: params.degradedMode,
-    reviewerDecision: params.reviewerDecision,
-    reviewerNotes: params.reviewerNotes,
-  });
-
-  return {
-    abiVersion: params.abiVersion,
-    capabilities: params.capabilities,
-    cpuQuotaMs: params.cpuQuotaMs,
-    memoryQuotaMb: params.memoryQuotaMb,
-    coldStartMs,
-    cpuUsedMs,
-    memoryUsedMb,
-    quotaEnforced: true,
-    abiDigest,
-  };
-}
-
-export function evaluateReadinessScorecard(
-  input: CreateReadinessScorecardInput,
-  degradedMode: boolean,
-  fallbackReason?: string,
-): ReadinessScorecardPayload {
-  const validatedCapabilities = enforceCapabilities(input.capabilities);
-  const { dimensionBreakdown, weightedReadinessScore, hireBand } =
-    computeDimensionMetrics(input.dimensions);
-
-  const isolate = buildIsolateTelemetry({
-    abiVersion: input.abiVersion,
-    candidateRef: input.candidateRef,
-    roleTarget: input.roleTarget,
-    capabilities: validatedCapabilities,
-    dimensions: input.dimensions,
-    cpuQuotaMs: input.cpuQuotaMs,
-    memoryQuotaMb: input.memoryQuotaMb,
-    weightedReadinessScore,
-    hireBand,
-    degradedMode,
-    reviewerDecision: null,
-    reviewerNotes: null,
-  });
-
-  return {
-    candidateRef: input.candidateRef,
-    roleTarget: input.roleTarget,
-    abiVersion: input.abiVersion,
-    dimensions: input.dimensions.map((dim) => ({
-      key: dim.key,
-      label: dim.label,
-      score: roundToTwoDecimals(dim.score),
-      weight: roundToTwoDecimals(dim.weight),
-    })),
-    dimensionBreakdown,
-    weightedReadinessScore,
-    hireBand,
-    reviewerDecision: null,
-    reviewerNotes: null,
-    isolate,
-    degradedMode,
-    fallbackReason: degradedMode ? (fallbackReason ?? "CIRCUIT_BREAKER_OPEN") : null,
-    evaluatedAt: new Date().toISOString(),
-  };
-}
-
-export function updateReadinessScorecard(
-  existing: ReadinessScorecardPayload,
-  input: UpdateReadinessScorecardInput,
-  degradedMode: boolean,
-  fallbackReason?: string,
-): ReadinessScorecardPayload {
-  const validatedCapabilities = enforceCapabilities(existing.isolate.capabilities);
-  const nextDimensions = input.dimensions ?? existing.dimensions;
-  const { dimensionBreakdown, weightedReadinessScore, hireBand } =
-    computeDimensionMetrics(nextDimensions);
-
-  const reviewerDecision =
-    input.reviewerDecision !== undefined
-      ? input.reviewerDecision
-      : existing.reviewerDecision;
-  const reviewerNotes =
-    input.reviewerNotes !== undefined
-      ? input.reviewerNotes
-      : existing.reviewerNotes;
-
-  const isolate = buildIsolateTelemetry({
-    abiVersion: existing.abiVersion,
-    candidateRef: existing.candidateRef,
-    roleTarget: existing.roleTarget,
-    capabilities: validatedCapabilities,
-    dimensions: nextDimensions,
-    cpuQuotaMs: existing.isolate.cpuQuotaMs,
-    memoryQuotaMb: existing.isolate.memoryQuotaMb,
-    weightedReadinessScore,
-    hireBand,
-    degradedMode,
-    reviewerDecision,
-    reviewerNotes,
-  });
-
-  return {
-    candidateRef: existing.candidateRef,
-    roleTarget: existing.roleTarget,
-    abiVersion: existing.abiVersion,
-    dimensions: nextDimensions.map((dim) => ({
-      key: dim.key,
-      label: dim.label,
-      score: roundToTwoDecimals(dim.score),
-      weight: roundToTwoDecimals(dim.weight),
-    })),
-    dimensionBreakdown,
-    weightedReadinessScore,
-    hireBand,
-    reviewerDecision,
-    reviewerNotes,
-    isolate,
-    degradedMode,
-    fallbackReason: degradedMode ? (fallbackReason ?? "CIRCUIT_BREAKER_OPEN") : null,
-    evaluatedAt: new Date().toISOString(),
-  };
+export async function updateReadinessScorecard(row:ReadinessScorecardPayload,input:UpdateReadinessScorecardInput,degraded=false) {
+  const next=await evaluateReadinessScorecard({
+    abiVersion:"1.0.0",candidateRef:row.candidateRef,roleTarget:row.roleTarget,dimensions:input.dimensions??row.dimensions,
+    capabilities:row.isolate.capabilities,cpuQuotaMs:row.isolate.cpuQuotaMs,memoryQuotaMb:row.isolate.memoryQuotaMb,
+  },degraded);
+  return {...next,reviewerDecision:input.reviewerDecision??(input.dimensions?null:row.reviewerDecision),
+    reviewerNotes:input.reviewerNotes??row.reviewerNotes};
 }

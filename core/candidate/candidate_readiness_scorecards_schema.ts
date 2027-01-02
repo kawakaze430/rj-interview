@@ -25,8 +25,9 @@ export const HIRE_BANDS = ["STRONG_YES", "YES", "MIXED", "NO"] as const;
 export const HireBandSchema = z.enum(HIRE_BANDS);
 export type HireBand = z.infer<typeof HireBandSchema>;
 
-export const ScorecardDimensionSchema = z.object({
+export const ScorecardDimensionSchema = z.strictObject({
   key: z.string().trim().min(1).max(64),
+  evidenceRef: z.string().trim().min(1).max(200).optional(),
   label: z.string().trim().min(1).max(160),
   score: z.number().finite().min(0).max(100),
   weight: z.number().finite().min(0).max(1),
@@ -34,10 +35,11 @@ export const ScorecardDimensionSchema = z.object({
 
 export type ScorecardDimension = z.infer<typeof ScorecardDimensionSchema>;
 
-export const CreateReadinessScorecardSchema = z.object({
+export const CreateReadinessScorecardSchema = z.strictObject({
+  schemaVersion: z.literal(1).optional(),
   candidateRef: z.string().trim().min(1).max(160),
   roleTarget: z.string().trim().min(1).max(160),
-  abiVersion: z.string().trim().min(1).max(32).default("1.0.0"),
+  abiVersion: z.literal("1.0.0").default("1.0.0"),
   dimensions: z.array(ScorecardDimensionSchema).min(1).max(20),
   capabilities: z
     .array(ScorecardCapabilitySchema)
@@ -51,7 +53,8 @@ export type CreateReadinessScorecardInput = z.infer<
   typeof CreateReadinessScorecardSchema
 >;
 
-export const UpdateReadinessScorecardSchema = z.object({
+export const UpdateReadinessScorecardSchema = z.strictObject({
+  schemaVersion: z.literal(1).optional(),
   id: z.string().uuid(),
   expectedVersion: z.number().int().positive(),
   dimensions: z.array(ScorecardDimensionSchema).min(1).max(20).optional(),
@@ -64,7 +67,7 @@ export type UpdateReadinessScorecardInput = z.infer<
   typeof UpdateReadinessScorecardSchema
 >;
 
-export const DeleteReadinessScorecardSchema = z.object({
+export const DeleteReadinessScorecardSchema = z.strictObject({
   id: z.string().uuid(),
 });
 
@@ -79,12 +82,14 @@ export interface IsolateExecutionMeta {
   memoryQuotaMb: number;
   coldStartMs: number;
   cpuUsedMs: number;
+  execution: "worker" | "restricted";
   memoryUsedMb: number;
   quotaEnforced: true;
   abiDigest: string;
 }
 
 export interface DimensionContribution {
+  evidenceRef?: string;
   key: string;
   label: string;
   score: number;

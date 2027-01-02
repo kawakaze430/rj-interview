@@ -1,399 +1,97 @@
-import crypto from "node:crypto";
-import type { AuthenticatedPrincipal } from "../../src/lib/server-auth-guard";
-import {
-  DomainError,
-  TenantCircuitBreaker,
-  TenantTokenBucketLimiter,
-  buildCloudEvent,
-  computeSha256Hex,
-  type CloudEventEnvelope,
-  type CoreExecutionStatus,
-  type CoreStateRepository,
-  type CoreStateRow,
-} from "../shared/production_kernel";
-import {
-  evaluateReadinessScorecard,
-  updateReadinessScorecard,
-} from "./candidate_readiness_scorecards_adapter";
-import {
-  CreateReadinessScorecardSchema,
-  DeleteReadinessScorecardSchema,
-  UpdateReadinessScorecardSchema,
-  type ReadinessScorecardPayload,
-} from "./candidate_readiness_scorecards_schema";
+import { randomUUID } from "node:crypto";
+import type { AuthenticatedPrincipal } from "@/lib/server-auth-guard";
+import { DomainError, buildCloudEvent, computeSha256Hex, type CoreStateRow } from "../../core/shared/production_kernel";
+import { createAtomicUsageStateRepository } from "../../core/shared/supabase_state_repository";
+import { z } from "zod";
+import { CreateReadinessScorecardSchema, UpdateReadinessScorecardSchema, type ReadinessScorecardPayload as Payload } from "./candidate_readiness_scorecards_schema";
+import { evaluateReadinessScorecard, updateReadinessScorecard } from "./candidate_readiness_scorecards_adapter";
 
-export const READINESS_SCORECARD_FEATURE_ID = "R04-F08";
-export const READINESS_SCORECARD_EVENT_TYPE =
-  "com.vitatalent.r04.candidate_readiness_scorecards.v1";
-export const READINESS_SCORECARD_EVENT_SOURCE =
-  "/rj-interview/r04/candidate-readiness-scorecards";
+const table = "rj_interview_core_f08_state_f08";
+const repository = createAtomicUsageStateRepository<Payload>(table);
+const eventType = "com.vitatalent.r04.candidate_readiness_scorecards.v1";
+const source = "/api/v2/rj_interview/candidate-readiness-scorecards";
+type Row = CoreStateRow<Payload>;
 
-export interface CandidateReadinessScorecardsServiceDeps {
-  repository: CoreStateRepository<ReadinessScorecardPayload>;
-  circuitBreaker?: TenantCircuitBreaker;
-  rateLimiter?: TenantTokenBucketLimiter;
+export const listFilter = z.strictObject({
+  q: z.string().trim().min(1).max(200).optional(),
+  status: z.enum(["PENDING","RUNNING","COMPLETED","DEGRADED","FAILED"]).optional(),
+  limit: z.string().regex(/^(?:[1-9][0-9]?|100)$/).default("50"),
+});
+
+async function owned(actor: AuthenticatedPrincipal, id: string) {
+  const row = await repository.findById(actor.tenantId,z.uuid().parse(id));
+  if (!row || row.actor_id !== actor.actorId) throw new DomainError("NOT_FOUND","Record not found.",404);
+  return row;
 }
 
-export interface ScorecardCreateResult {
-  data: CoreStateRow<ReadinessScorecardPayload>;
-  event: CloudEventEnvelope<ReadinessScorecardPayload>;
-  replayed: boolean;
+export async function read(actor: AuthenticatedPrincipal, query: URLSearchParams) {
+  if (query.has("id")) {
+    const row = await owned(actor,query.get("id") ?? "");
+    return {data:row};
+  }
+  const {limit,status,q} = listFilter.parse(Object.fromEntries(query));
+  const {supabaseAdmin} = await import("@/lib/supabase/admin");
+  let select = supabaseAdmin.from(table)
+    .select("id,tenant_id,actor_id,status,payload_json,version,audit_checksum,created_at,updated_at")
+    .eq("tenant_id",actor.tenantId).eq("actor_id",actor.actorId);
+  if (status) select = select.eq("status",status);
+  if (q) {
+    const phrase = "%" + q.replace(/[\\%_]/g,"\\$&") + "%";
+    select = select.ilike("payload_json->>candidateRef",phrase);
+  }
+  const {data,error} = await select.order("updated_at",{ascending:false}).order("id").limit(Number(limit));
+  if (error || !data) throw new DomainError("UNAVAILABLE","Could not list your records.",503);
+  return {data:data,count:data.length};
 }
 
-export interface ScorecardUpdateResult {
-  data: CoreStateRow<ReadinessScorecardPayload>;
-  event: CloudEventEnvelope<ReadinessScorecardPayload>;
+
+
+function result(row: Row,replayed: boolean) {
+  return { data:row, replayed, event: buildCloudEvent({
+    source,type:eventType,tenantId:row.tenant_id,subject:row.id,auditChecksum:row.audit_checksum,
+    data:{id:row.id,version:row.version,status:row.status},
+  }) };
 }
 
-export interface ScorecardDeleteResult {
-  deleted: true;
-  id: string;
+export async function create(actor: AuthenticatedPrincipal, raw: unknown, header: string | null) {
+  const input = CreateReadinessScorecardSchema.parse(raw);
+  const {tenantId,actorId} = actor;
+  const requestFingerprint = computeSha256Hex({actorId,tenantId,input});
+  const key = header === null ? requestFingerprint : z.string().trim().min(1).max(200).parse(header);
+  const id = randomUUID();
+  const payload=await evaluateReadinessScorecard(input,input.simulateDegraded===true);
+  const status = payload.degradedMode ? "DEGRADED" : "COMPLETED";
+  const {row,replayed} = await repository.insertWithUsage({
+    id,tenant_id:tenantId,actor_id:actorId,idempotency_key:key,status,payload_json:payload,
+    audit_checksum:computeSha256Hex({tenantId,actorId,id,version:1,status,payload}),
+  },{units:1,eventType,requestFingerprint});
+  return result(row,replayed);
 }
 
-export class CandidateReadinessScorecardsService {
-  private readonly repository: CoreStateRepository<ReadinessScorecardPayload>;
-  private readonly circuitBreaker: TenantCircuitBreaker;
-  private readonly rateLimiter: TenantTokenBucketLimiter;
+async function commit(actor: AuthenticatedPrincipal, row: Row, payload: Payload | null) {
+  const {supabaseAdmin} = await import("@/lib/supabase/admin");
+  const {data,error} = await supabaseAdmin.rpc("r04_f08_change",{
+    p_tenant:actor.tenantId,p_actor:actor.actorId,p_id:row.id,p_version:row.version,p_body:payload,
+    p_digest:computeSha256Hex({id:row.id,previous:row.audit_checksum,version:row.version+1,payload}),
+  });
+  if (error?.code === "P0409") throw new DomainError("VERSION_CONFLICT","Reload before retrying.",409);
+  if (error?.code === "42501") throw new DomainError("FORBIDDEN","Workspace access required.",403);
+  if (error || !data) throw new DomainError("WRITE_FAILED","Change could not be saved.",503);
+  return data as Row;
+}
 
-  constructor(deps: CandidateReadinessScorecardsServiceDeps) {
-    this.repository = deps.repository;
-    this.circuitBreaker = deps.circuitBreaker ?? new TenantCircuitBreaker();
-    this.rateLimiter = deps.rateLimiter ?? new TenantTokenBucketLimiter();
-  }
+export async function update(actor: AuthenticatedPrincipal,raw: unknown) {
+  const input = UpdateReadinessScorecardSchema.parse(raw);
+  const row = await owned(actor,input.id);
+  if (row.version !== input.expectedVersion) throw new DomainError("VERSION_CONFLICT","Reload before retrying.",409);
+  const payload=await updateReadinessScorecard(row.payload_json,input,input.simulateDegraded===true);
+  return result(await commit(actor,row,payload),false);
+}
 
-  private enforceRateLimit(tenantId: string, cost = 1): void {
-    const decision = this.rateLimiter.consume(tenantId, cost);
-    if (!decision.allowed) {
-      throw new DomainError(
-        "RATE_LIMITED",
-        "Per-tenant rate limit exceeded for Candidate Readiness Scorecards.",
-        429,
-        {
-          retryAfterSeconds: decision.retryAfterSeconds,
-          remaining: decision.remaining,
-        },
-      );
-    }
-  }
-
-  private computeRowAuditChecksum(input: {
-    id: string;
-    tenantId: string;
-    actorId: string;
-    version: number;
-    status: CoreExecutionStatus;
-    payload: ReadinessScorecardPayload;
-  }): string {
-    return computeSha256Hex({
-      featureId: READINESS_SCORECARD_FEATURE_ID,
-      id: input.id,
-      tenantId: input.tenantId,
-      actorId: input.actorId,
-      version: input.version,
-      status: input.status,
-      payload: input.payload,
-    });
-  }
-
-  private buildScorecardEvent(
-    row: CoreStateRow<ReadinessScorecardPayload>,
-  ): CloudEventEnvelope<ReadinessScorecardPayload> {
-    return buildCloudEvent({
-      source: READINESS_SCORECARD_EVENT_SOURCE,
-      type: READINESS_SCORECARD_EVENT_TYPE,
-      subject: row.id,
-      tenantId: row.tenant_id,
-      auditChecksum: row.audit_checksum,
-      data: row.payload_json,
-    });
-  }
-
-  async createScorecard(
-    principal: AuthenticatedPrincipal,
-    rawInput: unknown,
-    idempotencyKey: string,
-  ): Promise<ScorecardCreateResult> {
-    this.enforceRateLimit(principal.tenantId, 1);
-
-    const normalizedKey = idempotencyKey.trim();
-    if (!normalizedKey || normalizedKey.length > 128) {
-      throw new DomainError(
-        "INVALID_IDEMPOTENCY_KEY",
-        "Idempotency key must be a non-empty string up to 128 characters.",
-        400,
-      );
-    }
-
-    const parsed = CreateReadinessScorecardSchema.safeParse(rawInput);
-    if (!parsed.success) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Invalid candidate readiness scorecard creation payload.",
-        400,
-        { issues: parsed.error.issues },
-      );
-    }
-
-    const existing = await this.repository.findByIdempotencyKey(
-      principal.tenantId,
-      normalizedKey,
-    );
-    if (existing) {
-      return {
-        data: existing,
-        event: this.buildScorecardEvent(existing),
-        replayed: true,
-      };
-    }
-
-    const circuitOpen = this.circuitBreaker.isOpen(principal.tenantId);
-    const degradedMode = Boolean(parsed.data.simulateDegraded) || circuitOpen;
-    const fallbackReason = parsed.data.simulateDegraded
-      ? "SIMULATED_DEGRADED_MODE"
-      : circuitOpen
-        ? "CIRCUIT_BREAKER_OPEN"
-        : undefined;
-
-    const payload = evaluateReadinessScorecard(
-      parsed.data,
-      degradedMode,
-      fallbackReason,
-    );
-
-    if (!degradedMode) {
-      this.circuitBreaker.recordSuccess(principal.tenantId);
-    }
-
-    const status: CoreExecutionStatus = degradedMode ? "DEGRADED" : "COMPLETED";
-    const id = crypto.randomUUID();
-    const auditChecksum = this.computeRowAuditChecksum({
-      id,
-      tenantId: principal.tenantId,
-      actorId: principal.actorId,
-      version: 1,
-      status,
-      payload,
-    });
-
-    const created = await this.repository.insert({
-      id,
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      idempotency_key: normalizedKey,
-      status,
-      payload_json: payload,
-      audit_checksum: auditChecksum,
-    });
-
-    await this.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: READINESS_SCORECARD_FEATURE_ID,
-      resource_id: created.id,
-      units_consumed: Math.max(1, payload.dimensions.length),
-      event_type: READINESS_SCORECARD_EVENT_TYPE,
-      audit_checksum: created.audit_checksum,
-    });
-
-    return {
-      data: created,
-      event: this.buildScorecardEvent(created),
-      replayed: false,
-    };
-  }
-
-  async list(
-    principal: AuthenticatedPrincipal,
-    limit = 50,
-  ): Promise<CoreStateRow<ReadinessScorecardPayload>[]> {
-    this.enforceRateLimit(principal.tenantId, 1);
-    const safeLimit =
-      typeof limit === "number" && Number.isFinite(limit)
-        ? Math.min(Math.max(1, Math.trunc(limit)), 100)
-        : 50;
-    return this.repository.listByTenant(principal.tenantId, safeLimit);
-  }
-
-  async getById(
-    principal: AuthenticatedPrincipal,
-    id: string,
-  ): Promise<CoreStateRow<ReadinessScorecardPayload>> {
-    this.enforceRateLimit(principal.tenantId, 1);
-
-    const parsed = DeleteReadinessScorecardSchema.safeParse({ id });
-    if (!parsed.success) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Scorecard id must be a valid UUID.",
-        400,
-        { issues: parsed.error.issues },
-      );
-    }
-
-    const row = await this.repository.findById(principal.tenantId, parsed.data.id);
-    if (!row) {
-      throw new DomainError(
-        "NOT_FOUND",
-        `Candidate readiness scorecard '${parsed.data.id}' not found.`,
-        404,
-      );
-    }
-    return row;
-  }
-
-  async updateScorecard(
-    principal: AuthenticatedPrincipal,
-    rawInput: unknown,
-  ): Promise<ScorecardUpdateResult> {
-    this.enforceRateLimit(principal.tenantId, 1);
-
-    const parsed = UpdateReadinessScorecardSchema.safeParse(rawInput);
-    if (!parsed.success) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Invalid candidate readiness scorecard update payload.",
-        400,
-        { issues: parsed.error.issues },
-      );
-    }
-
-    const existing = await this.repository.findById(
-      principal.tenantId,
-      parsed.data.id,
-    );
-    if (!existing) {
-      throw new DomainError(
-        "NOT_FOUND",
-        `Candidate readiness scorecard '${parsed.data.id}' not found.`,
-        404,
-      );
-    }
-
-    if (existing.version !== parsed.data.expectedVersion) {
-      throw new DomainError(
-        "VERSION_CONFLICT",
-        `Optimistic lock conflict: expected version ${parsed.data.expectedVersion}, actual version ${existing.version}.`,
-        409,
-        {
-          expectedVersion: parsed.data.expectedVersion,
-          actualVersion: existing.version,
-        },
-      );
-    }
-
-    const circuitOpen = this.circuitBreaker.isOpen(principal.tenantId);
-    const degradedMode = Boolean(parsed.data.simulateDegraded) || circuitOpen;
-    const fallbackReason = parsed.data.simulateDegraded
-      ? "SIMULATED_DEGRADED_MODE"
-      : circuitOpen
-        ? "CIRCUIT_BREAKER_OPEN"
-        : undefined;
-
-    const updatedPayload = updateReadinessScorecard(
-      existing.payload_json,
-      parsed.data,
-      degradedMode,
-      fallbackReason,
-    );
-
-    if (!degradedMode) {
-      this.circuitBreaker.recordSuccess(principal.tenantId);
-    }
-
-    const status: CoreExecutionStatus = degradedMode ? "DEGRADED" : "COMPLETED";
-    const nextVersion = parsed.data.expectedVersion + 1;
-    const auditChecksum = this.computeRowAuditChecksum({
-      id: existing.id,
-      tenantId: principal.tenantId,
-      actorId: principal.actorId,
-      version: nextVersion,
-      status,
-      payload: updatedPayload,
-    });
-
-    const updated = await this.repository.updateWithOptimisticLock({
-      tenantId: principal.tenantId,
-      id: parsed.data.id,
-      expectedVersion: parsed.data.expectedVersion,
-      status,
-      payload_json: updatedPayload,
-      audit_checksum: auditChecksum,
-    });
-
-    if (!updated) {
-      throw new DomainError(
-        "VERSION_CONFLICT",
-        `Optimistic lock conflict while updating scorecard '${parsed.data.id}'.`,
-        409,
-        { expectedVersion: parsed.data.expectedVersion },
-      );
-    }
-
-    await this.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: READINESS_SCORECARD_FEATURE_ID,
-      resource_id: updated.id,
-      units_consumed: Math.max(1, updatedPayload.dimensions.length),
-      event_type: READINESS_SCORECARD_EVENT_TYPE,
-      audit_checksum: updated.audit_checksum,
-    });
-
-    return {
-      data: updated,
-      event: this.buildScorecardEvent(updated),
-    };
-  }
-
-  async remove(
-    principal: AuthenticatedPrincipal,
-    id: string,
-  ): Promise<ScorecardDeleteResult> {
-    this.enforceRateLimit(principal.tenantId, 1);
-
-    const parsed = DeleteReadinessScorecardSchema.safeParse({ id });
-    if (!parsed.success) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Scorecard id must be a valid UUID.",
-        400,
-        { issues: parsed.error.issues },
-      );
-    }
-
-    const deleted = await this.repository.deleteById(
-      principal.tenantId,
-      parsed.data.id,
-    );
-    if (!deleted) {
-      throw new DomainError(
-        "NOT_FOUND",
-        `Candidate readiness scorecard '${parsed.data.id}' not found.`,
-        404,
-      );
-    }
-
-    const deletionAuditChecksum = computeSha256Hex({
-      featureId: READINESS_SCORECARD_FEATURE_ID,
-      action: "DELETE",
-      id: parsed.data.id,
-      tenantId: principal.tenantId,
-      actorId: principal.actorId,
-    });
-
-    await this.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: READINESS_SCORECARD_FEATURE_ID,
-      resource_id: parsed.data.id,
-      units_consumed: 1,
-      event_type: READINESS_SCORECARD_EVENT_TYPE,
-      audit_checksum: deletionAuditChecksum,
-    });
-
-    return {
-      deleted: true,
-      id: parsed.data.id,
-    };
-  }
+export async function remove(actor: AuthenticatedPrincipal,query: URLSearchParams) {
+  const row = await owned(actor,query.get("id") ?? "");
+  if (query.has("expectedVersion") && Number(query.get("expectedVersion")) !== row.version)
+    throw new DomainError("VERSION_CONFLICT","Reload before retrying.",409);
+  await commit(actor,row,null);
+  return {deleted:true,id:row.id};
 }
