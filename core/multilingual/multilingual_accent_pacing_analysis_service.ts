@@ -1,3 +1,4 @@
+import { requestPacingEvidence } from "./r38-pacing";
 import type { AtomicUsageStateRepository } from "../shared/supabase_state_repository";
 import crypto from "node:crypto";
 import type { AuthenticatedPrincipal } from "../../src/lib/server-auth-guard";
@@ -90,10 +91,10 @@ export class MultilingualAccentPacingService {
     });
   }
 
-  private executeAnalysisWithCircuitBreaker(
+  private async executeAnalysisWithCircuitBreaker(
     tenantId: string,
     input: CreateAccentPacingInput,
-  ): { payload: AccentPacingPayload; status: CoreExecutionStatus } {
+  ): Promise<{ payload: AccentPacingPayload; status: CoreExecutionStatus }> {
     if (input.simulateDegraded || this.circuitBreaker.isOpen(tenantId)) {
       return {
         payload: analyzeMultilingualPacingFallback(input),
@@ -102,7 +103,10 @@ export class MultilingualAccentPacingService {
     }
 
     try {
-      const payload = analyzeMultilingualPacing(input);
+      const start = Date.now();
+      const evidence = await requestPacingEvidence(input);
+      const payload = analyzeMultilingualPacing(input, evidence);
+      payload.latencyMs = Math.max(0, Date.now() - start);
       this.circuitBreaker.recordSuccess(tenantId);
       return { payload, status: "COMPLETED" };
     } catch (error) {
@@ -159,7 +163,7 @@ export class MultilingualAccentPacingService {
       };
     }
 
-    const { payload, status } = this.executeAnalysisWithCircuitBreaker(
+    const { payload, status } = await this.executeAnalysisWithCircuitBreaker(
       principal.tenantId,
       parsed.data,
     );
@@ -318,7 +322,7 @@ export class MultilingualAccentPacingService {
           ? { webhookUrl: existing.payload_json.webhookUrl }
           : {}),
       };
-      const analyzed = this.executeAnalysisWithCircuitBreaker(
+      const analyzed = await this.executeAnalysisWithCircuitBreaker(
         principal.tenantId,
         reanalysisInput,
       );

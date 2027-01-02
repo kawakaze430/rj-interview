@@ -1,3 +1,4 @@
+import type { PacingEvidence } from "./r38-pacing";
 import {
   computeHmacSha256Hex,
   DomainError,
@@ -355,6 +356,7 @@ export function createMultilingualPacingSupabaseRepository(): CoreStateRepositor
 
 export function analyzeMultilingualPacing(
   input: CreateAccentPacingInput,
+  evidence?: PacingEvidence,
 ): AccentPacingPayload {
   const startedAt = Date.now();
   const profile = resolveLocaleProfile(input.locale);
@@ -408,7 +410,7 @@ export function analyzeMultilingualPacing(
         : 0;
   const runOnPenalty = Math.min(18, runOnSpans.length * 6);
 
-  const intelligibilityScore = roundTo(
+  let intelligibilityScore = roundTo(
     clamp(
       100 - pacingPenalty - fillerPenalty - pausePenalty - runOnPenalty,
       0,
@@ -419,7 +421,7 @@ export function analyzeMultilingualPacing(
 
   const lengthConfidenceFactor = wordCount < 20 ? 0.08 : 0;
   const pacingDeviationFactor = pacingBand === "optimal" ? 0 : 0.07;
-  const confidenceCalibration = roundTo(
+  let confidenceCalibration = roundTo(
     clamp(
       0.95 -
         hedgingDensity * 1.6 -
@@ -431,6 +433,17 @@ export function analyzeMultilingualPacing(
     ),
     4,
   );
+
+  if (evidence) {
+    const weight = evidence.confidence * 0.5;
+    intelligibilityScore = roundTo(intelligibilityScore * (1 - weight) + evidence.intelligibilityScore * weight, 1);
+    confidenceCalibration = roundTo((confidenceCalibration + evidence.confidence) / 2, 4);
+    for (const span of evidence.sourceSpans) {
+      if (!sourceSpans.some(s => s.startOffset === span.startOffset && s.endOffset === span.endOffset &&
+          s.issueType === span.issueType)) sourceSpans.push(span);
+    }
+    sourceSpans.sort((a, b) => a.startOffset - b.startOffset);
+  }
 
   const webhookSignature = buildOptionalWebhookSignature(input.webhookUrl, {
     sessionId: input.sessionId,
