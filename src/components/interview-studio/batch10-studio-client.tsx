@@ -108,33 +108,20 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     id: "R04-F50",
     label: "Human Interviewer Coaching Analytics",
     endpoint: "/api/v2/rj_interview/human-interviewer-quality-coaching-analytics",
-    sampleBody: {
-      interviewerId: "int-lead-01",
-      interviewSessionId: "sess-human-01",
-      expectedRubricDimensions: ["system_design", "debugging"],
-      turns: [
-        {
-          turnId: "t1",
-          speaker: "INTERVIEWER",
-          durationSec: 30,
-          utterance: "Walk me through how you debugged the last production outage.",
-          rubricDimensionTag: "debugging",
-        },
-        {
-          turnId: "t2",
-          speaker: "CANDIDATE",
-          durationSec: 90,
-          utterance: "We isolated tail latency via distributed traces and connection pool metrics.",
-          rubricDimensionTag: "debugging",
-        },
+    sampleBody: {},
+    review: {
+      description: "Review your own interview. Only your private digest is stored. Check the classifier source and elapsed time before relying on alerts. Withdraw consent to erase its contents.",
+      fields: {
+        interviewSessionId: { label: "Session reference" },
+        expectedRubricDimensions: { label: "Rubric dimensions", type: "lines", hint: "One dimension per line" },
+        turns: { label: "Diarized transcript", type: "json", hint: '[{"turnId":"1","speaker":"INTERVIEWER","durationSec":8,"utterance":"What changed?","rubricDimensionTag":"impact"}]' },
+        consent: { label: "I have permission to process this transcript", type: "check" },
+      },
+      actions: [
+        { label: "Save private note", action: "note", fields: { reviewerNotes: { label: "My coaching notes", type: "text" } } },
+        { label: "Withdraw and erase digest", action: "withdraw", fields: {} },
       ],
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
 ];
 

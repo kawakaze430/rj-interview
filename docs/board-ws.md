@@ -1,0 +1,3 @@
+# Whiteboard channel
+
+Run `npx tsx server/board-ws.ts` with the app's server environment. Route WSS through a TLS gateway to loopback port 51053, path /r04/board. Send binary UTF-8 JSON with schemaVersion 1. Join with type join, workspace, id and authorization containing the Bearer credential. Keep credentials out of URLs. Every join returns the current authorized snapshot. Send type delta with the same id and the REST PATCH fields. Type sync reads the latest snapshot. A version conflict sends status 409 followed by a refreshed snapshot. Clients should discard older revisions, reconnect and rejoin after a disconnect, and sync after moving between gateway instances.

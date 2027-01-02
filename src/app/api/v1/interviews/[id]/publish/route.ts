@@ -48,6 +48,7 @@ export async function POST(
     .eq("id", id)
     .in("projectId", auth.projectIds);
 
+  if (updateError?.code === "P0409") return apiError("CONFLICT", "Current assessment approval required.", 409);
   if (updateError) {
     return apiError("INTERNAL_ERROR", updateError.message, 500);
   }

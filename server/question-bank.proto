@@ -1,0 +1,7 @@
+syntax = "proto3";
+package r04;
+import "google/protobuf/wrappers.proto";
+
+service QuestionBank {
+  rpc Check(google.protobuf.BytesValue) returns (google.protobuf.BytesValue);
+}
