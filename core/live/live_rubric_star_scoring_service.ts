@@ -47,6 +47,15 @@ export interface LiveRubricStarScoringServiceDeps {
   eventSource?: string;
 }
 
+export function verifyRubricRow(row: CoreStateRow<RubricEvaluationPayload>) {
+  const { id, tenant_id, actor_id, idempotency_key, status, version, payload_json: payload } = row;
+  const expected = computeSha256Hex({ id, tenant_id, actor_id, idempotency_key, status, version, payload });
+  if (row.audit_checksum !== expected) {
+    throw new DomainError("INVALID_RUBRIC_CHECKSUM", "Stored rubric revision failed verification.", 409);
+  }
+  return row;
+}
+
 export class LiveRubricStarScoringService {
   private readonly repository: LiveRubricRepository;
   private readonly circuitBreaker: TenantCircuitBreaker;
@@ -126,6 +135,7 @@ export class LiveRubricStarScoringService {
       resolvedIdempotencyKey,
     );
     if (existing) {
+      verifyRubricRow(existing);
       const original = existing.payload_json.createRequestFingerprint;
       // Legacy records lack a create snapshot. Only replay when the original
       // ordinary request is still known; an edited row cannot reconstruct it.
@@ -225,6 +235,7 @@ export class LiveRubricStarScoringService {
     }
 
     const { row, replayed } = persisted;
+    verifyRubricRow(row);
     return {
       row,
       replayed,
@@ -238,7 +249,7 @@ export class LiveRubricStarScoringService {
     limit = 50,
     filters?: Parameters<CoreStateRepository<never>["listByTenant"]>[2],
   ): Promise<CoreStateRow<RubricEvaluationPayload>[]> {
-    return this.repository.listByTenant(principal.tenantId, limit, filters);
+    return (await this.repository.listByTenant(principal.tenantId, limit, filters)).map(verifyRubricRow);
   }
 
   async getById(
@@ -254,7 +265,7 @@ export class LiveRubricStarScoringService {
         { id },
       );
     }
-    return row;
+    return verifyRubricRow(row);
   }
 
   async update(
@@ -277,6 +288,7 @@ export class LiveRubricStarScoringService {
       );
     }
 
+    verifyRubricRow(existing);
     if (existing.version !== input.expectedVersion) {
       throw new DomainError(
         "CONFLICT",
@@ -319,7 +331,7 @@ export class LiveRubricStarScoringService {
     const auditChecksum = computeSha256Hex({
       id: existing.id,
       tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
+      actor_id: existing.actor_id,
       idempotency_key: existing.idempotency_key,
       status,
       version: nextVersion,
@@ -347,7 +359,7 @@ export class LiveRubricStarScoringService {
       );
     }
 
-    return updated;
+    return verifyRubricRow(updated);
   }
 
   async remove(
