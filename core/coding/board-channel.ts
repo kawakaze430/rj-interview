@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 type BoardHandlers = {
   GET(request: Request): Promise<Response>;
   PATCH(request: Request): Promise<Response>;
@@ -21,6 +23,10 @@ export function boardChannel(handlers: BoardHandlers) {
     }));
   }
   return {
+    get readerKey() {
+      if (!target) return undefined;
+      return createHash("sha256").update(target.url.href).update("\0").update(target.authorization).digest("hex");
+    },
     get key() { return target?.key; },
     read,
     async receive(bytes: Uint8Array) {
