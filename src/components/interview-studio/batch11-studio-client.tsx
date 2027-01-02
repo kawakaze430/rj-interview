@@ -101,24 +101,23 @@ const FEATURES: readonly StudioFeatureConfig[] = [
     id: "R04-F54",
     label: "Assessment Pack Governance",
     endpoint: "/api/v2/rj_interview/assessment-pack-governance-legal-sign-off",
-    sampleBody: {
-      packKey: "staff-swe-rubric",
-      packVersionTag: "v2.1.0",
-      previousPromptSnapshot: "v2.0 rubric",
-      proposedPromptSnapshot: "v2.1 calibrated rubric",
-      approvals: [
-        { role: "HR", approverId: "hr-1", approved: true, signedAtIso: "2026-12-19T10:00:00Z" },
-        { role: "LEGAL", approverId: "leg-1", approved: true, signedAtIso: "2026-12-19T10:05:00Z" },
-        { role: "BAR_RAISER", approverId: "br-1", approved: true, signedAtIso: "2026-12-19T10:10:00Z" },
+    sampleBody: {},
+    review: {
+      description: "The workspace owner assigns three independent administrators. Capture an inactive interview to start live governance for the workspace. All live sessions then require an approved snapshot. Recapture after edits.",
+      fields: {
+        packKey: { label: "Pack name" }, prompt: { label: "Prompt or rubric", type: "text" },
+        HR: { label: "HR administrator UUID" }, LEGAL: { label: "Legal administrator UUID" },
+        BAR_RAISER: { label: "Bar raiser administrator UUID" },
+      },
+      actions: [
+        { label: "Capture live interview", action: "bind", fields: { interviewId: { label: "Interview UUID" } } },
+        { label: "Approve current digest", action: "approve", fields: { digest: { label: "Reviewed digest" } } },
+        { label: "Publish approved pack", action: "publish", fields: {} },
+        { label: "Withdraw approval or publication", action: "revoke", fields: {} },
+        { label: "Revise pack", action: "revise", fields: { prompt: { label: "New content", type: "text" } } },
+        { label: "Issue execution receipt", action: "execute", fields: { digest: { label: "Scheduled digest" }, run: { label: "Run UUID" } } },
       ],
-      publishToProd: true,
     },
-    patchBody: (row, notes, simulateDegraded) => ({
-      id: row.id,
-      expectedVersion: row.version,
-      reviewerNotes: notes,
-      simulateDegraded,
-    }),
   },
   {
     id: "R04-F55",
