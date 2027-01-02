@@ -1,5 +1,6 @@
 "use client";
 
+import { BehavioralInterview } from "./behavioral-interview";
 import {
   InteractiveStudioConsole,
   type StudioFeatureConfig,
@@ -123,11 +124,14 @@ const FEATURES: readonly StudioFeatureConfig[] = [
 
 export function Batch2StudioClient() {
   return (
+    <>
+    <BehavioralInterview />
     <InteractiveStudioConsole
       batchLabel="Batch 2 · Assessments (R04-F06–R04-F10)"
       title="Aural Platform Controls & AI Routing (R04-F06 – R04-F10)"
       subtitle="Production console for behavioral probing, async portals, readiness scorecards, R22 ReBAC isolation, and R38 Pareto AI routing with DLP guardrails."
       features={FEATURES}
     />
+    </>
   );
 }
