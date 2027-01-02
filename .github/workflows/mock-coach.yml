@@ -6,6 +6,7 @@ on:
   pull_request:
     branches: [main, prod/foundation-80pr]
     paths:
+      - 'supabase/migrations/202701020001_mock_coach_read.sql'
       - 'core/ai/ai_mock_interview_coach*'
       - 'scripts/mock-coach-worker.ts'
       - 'supabase/migrations/202612220001_mock_coach_jobs.sql'
@@ -78,7 +79,7 @@ jobs:
             FROM public.organizations WHERE id::text LIKE '10000000-%';
           CREATE INDEX fixture_membership ON public.organization_members ("userId", "workspaceId");
           SQL
-          for migration in supabase/migrations/2026121*_batch*.sql supabase/migrations/20261221*_core_*.sql supabase/migrations/202612220001_mock_coach_jobs.sql supabase/migrations/202612240001_core_state_access.sql; do
+          for migration in supabase/migrations/2026121*_batch*.sql supabase/migrations/20261221*_core_*.sql supabase/migrations/202612220001_mock_coach_jobs.sql supabase/migrations/202612240001_core_state_access.sql supabase/migrations/202701020001_mock_coach_read.sql; do
             sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 coach_fixture < "$migration"
           done
           sudo -u postgres psql -X -v ON_ERROR_STOP=1 coach_fixture <<'SQL'

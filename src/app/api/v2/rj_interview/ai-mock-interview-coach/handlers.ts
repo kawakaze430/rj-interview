@@ -1,3 +1,4 @@
+import { prepareCoachRead } from "../../../../../../core/ai/ai_mock_interview_coach_read";
 import crypto from "node:crypto";
 import {
   authenticateServerRequest,
@@ -79,11 +80,12 @@ export function createMockCoachRouteHandlers(deps?: {
   const jobs = deps?.repository ? null : new SupabaseMockCoachJobs(service, repository);
 
   async function GET(request: Request): Promise<Response> {
+    const read = deps?.repository || deps?.authLookup ? undefined : prepareCoachRead(new URL(request.url));
     const auth = await authenticateServerRequest(request, {
       explicitWorkspace: true,
       workspaceId: new URL(request.url).searchParams.get("workspace") ?? undefined,
       requiredPermission: "core:read",
-      lookup: deps?.authLookup,
+      lookup: read?.lookup ?? deps?.authLookup,
     });
     if (!auth.ok) return auth.response;
 
@@ -91,7 +93,8 @@ export function createMockCoachRouteHandlers(deps?: {
       const url = new URL(request.url);
       const id = url.searchParams.get("id");
       if (id) {
-        const record = await service.getById(auth.principal, id);
+        const record = read ? read.value() : await service.getById(auth.principal, id);
+        if (!record) throw new DomainError("NOT_FOUND", "Mock interview coach session not found.", 404);
         return noStoreJson({ data: record }, { status: 200 });
       }
       const limit = Number(url.searchParams.get("limit") ?? "50");

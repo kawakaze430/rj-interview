@@ -316,8 +316,14 @@ test("coach HTTP handlers commit once through local PostgREST and PostgreSQL", {
         const beforeAuth = authUserLookups;
         const authenticatedRead = await fetch(getUrl, { headers });
         assert.equal(authenticatedRead.status, 200);
-        await authenticatedRead.json();
+        const readBody = await authenticatedRead.json() as { data: { id: string } };
+        assert.equal(readBody.data.id, persisted.id);
+        assert.ok(!("create_request_fingerprint" in readBody.data));
         assert.equal(authUserLookups - beforeAuth, 1, "route must validate the session once, not twice");
+        const denied = await fetch(getUrl + "&workspace=" + otherTenantId, { headers });
+        assert.equal(denied.status, 403);
+        const missing = await fetch(endpointUrl + "?id=ffffffff-ffff-4fff-bfff-ffffffffffff", { headers });
+        assert.equal(missing.status, 404);
         // Measure the full HTTP request including session lookup, tenant lookup and PostgreSQL.
         // This is one production Next process on a shared CI runner, not proof of deployed-pod capacity.
         function processTreeRss(pid: number): number {
