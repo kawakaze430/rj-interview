@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { computeSha256Hex } from "../core/shared/production_kernel";
 import { LiveRubricStarScoringService } from "../core/live/live_rubric_star_scoring_service";
 import { streamRubricScoring } from "../core/live/live_rubric_star_scoring_stream";
 import type { RubricEvaluationPayload } from "../core/live/live_rubric_star_scoring_schema";
@@ -183,7 +184,13 @@ test("replays a compatible untouched legacy row but rejects unknown original inp
     if (!row) return null;
     const payload = { ...row.payload_json };
     delete payload.createRequestFingerprint;
-    return { ...row, version, payload_json: payload };
+    // Recreate the original revision as stored before fingerprinting. Removing
+    // a field from a modern row without rehashing is corruption, not a legacy row.
+    const { id, tenant_id, actor_id, idempotency_key, status } = row;
+    const audit_checksum = computeSha256Hex({
+      id, tenant_id, actor_id, idempotency_key, status, version, payload,
+    });
+    return { ...row, version, payload_json: payload, audit_checksum };
   };
   assert.equal((await service.execute(principal, input, "legacy")).row.id, created.row.id);
   version = 2;
