@@ -1,10 +1,8 @@
 import crypto from "node:crypto";
-import type { CoreStateRepository } from "../shared/production_kernel";
 import {
   computeHmacSha256Hex,
   computeSha256Hex,
 } from "../shared/production_kernel";
-import { createSupabaseStateRepository } from "../shared/supabase_state_repository";
 import type {
   AsyncPortalDeliveryEnvelope,
   AsyncPortalPayload,
@@ -14,16 +12,22 @@ import type {
   WebhookDeliveryAttempt,
 } from "./recruiter_async_screen_portals_schema";
 
-const ASYNC_PORTAL_TABLE_NAME = "rj_interview_core_f07_state_f07" as const;
 const ASYNC_PORTAL_EVENT_TYPE =
   "com.vitatalent.r04.recruiter_async_screen_portals.v1";
 const ASYNC_PORTAL_SOURCE = "/api/v2/rj_interview/recruiter-async-screen-portals";
 const MAX_BACKOFF_MS = 60_000;
 
-export function createAsyncPortalSupabaseRepository(): CoreStateRepository<AsyncPortalPayload> {
-  return createSupabaseStateRepository<AsyncPortalPayload>(
-    ASYNC_PORTAL_TABLE_NAME,
-  );
+export function allowedCallback(tenant: string, value: string, config=process.env.R04_PORTAL_CALLBACKS): boolean {
+  if (!config) return false;
+  try {
+    const url=new URL(value);
+    const targets: unknown=JSON.parse(config);
+    if (!targets || typeof targets!=="object" || !Object.hasOwn(targets,tenant)) return false;
+    const list=(targets as Record<string,unknown>)[tenant];
+    return Array.isArray(list) && list.includes(url.href) && url.protocol==="https:" &&
+      !url.username && !url.password && !url.hash && !url.search && !url.port &&
+      /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(url.hostname) && !url.hostname.endsWith(".local");
+  } catch { return false; }
 }
 
 /** Stable per portal/attempt, with jitter preserved even at the backoff ceiling. */

@@ -1,261 +1,63 @@
-import crypto from "node:crypto";
-import type {
-  CoreStateRepository,
-  TenantCircuitBreaker,
-  TenantTokenBucketLimiter,
-} from "../../../../../../core/shared/production_kernel";
-import {
-  DomainError,
-  buildSseProgressResponse,
-} from "../../../../../../core/shared/production_kernel";
-import { createAsyncPortalSupabaseRepository } from "../../../../../../core/recruiter/recruiter_async_screen_portals_adapter";
-import type { AsyncPortalPayload } from "../../../../../../core/recruiter/recruiter_async_screen_portals_schema";
-import { RecruiterAsyncScreenPortalsService } from "../../../../../../core/recruiter/recruiter_async_screen_portals_service";
-import type { AuthLookupPort } from "../../../../../lib/server-auth-guard";
-import {
-  authenticateServerRequest,
-  noStoreJson,
-} from "../../../../../lib/server-auth-guard";
+import { z } from "zod";
+import { authenticateServerRequest, noStoreJson } from "@/lib/server-auth-guard";
+import { DomainError } from "../../../../../../core/shared/production_kernel";
+import { create,read,update,remove } from "../../../../../../core/recruiter/recruiter_async_screen_portals_service";
+import { CreateAsyncPortalSchema,UpdateAsyncPortalSchema } from "../../../../../../core/recruiter/recruiter_async_screen_portals_schema";
 
-export interface AsyncPortalRouteHandlerDeps {
-  repository?: CoreStateRepository<AsyncPortalPayload>;
-  authLookup?: AuthLookupPort;
-  circuitBreaker?: TenantCircuitBreaker;
-  rateLimiter?: TenantTokenBucketLimiter;
+function failure(error:unknown) {
+  if (error instanceof DomainError) return error;
+  if (error instanceof z.ZodError || error instanceof SyntaxError)
+    return new DomainError("INVALID_REQUEST","Invalid v1 input or query.",400);
+  return new DomainError("UNAVAILABLE","Operation unavailable.",503);
 }
 
-export interface AsyncPortalRouteHandlers {
-  GET(request: Request): Promise<Response>;
-  POST(request: Request): Promise<Response>;
-  PATCH(request: Request): Promise<Response>;
-  DELETE(request: Request): Promise<Response>;
-}
-
-function handleRouteError(error: unknown): Response {
-  if (error instanceof DomainError) {
-    const headers: Record<string, string> = {};
-    if (
-      error.status === 429 &&
-      error.details &&
-      typeof error.details.retryAfterSeconds === "number"
-    ) {
-      headers["Retry-After"] = String(error.details.retryAfterSeconds);
-    }
-
-    return noStoreJson(
-      {
-        error: {
-          code: error.code,
-          message: error.message,
-          ...(error.details ? { details: error.details } : {}),
-        },
-      },
-      { status: error.status, headers },
-    );
-  }
-
-  return noStoreJson(
-    {
-      error: {
-        code: "INTERNAL_ERROR",
-        message: "An unexpected error occurred while processing the request.",
-      },
-    },
-    { status: 500 },
-  );
-}
-
-async function parseJsonBody(request: Request): Promise<unknown> {
+async function handle(request:Request) {
   try {
-    return await request.json();
-  } catch {
-    throw new DomainError(
-      "INVALID_JSON",
-      "Request body must be valid JSON.",
-      400,
-    );
-  }
-}
-
-function extractIdempotencyKey(request: Request, body: unknown): string {
-  const headerKey =
-    request.headers.get("idempotency-key") ??
-    request.headers.get("x-idempotency-key");
-  if (headerKey && headerKey.trim().length > 0) {
-    return headerKey.trim();
-  }
-
-  if (body && typeof body === "object" && !Array.isArray(body)) {
-    const record = body as Record<string, unknown>;
-    if (
-      typeof record.idempotencyKey === "string" &&
-      record.idempotencyKey.trim().length > 0
-    ) {
-      return record.idempotencyKey.trim();
+    const method=request.method;
+    const params=new URL(request.url).searchParams;
+    for (const key of params.keys()) {
+      if (params.getAll(key).length!==1) throw new DomainError("AMBIGUOUS_QUERY","Duplicate query parameter.",400);
     }
+    const workspaceId=z.uuid().optional().parse(params.get("workspace") ?? undefined);
+    const auth=await authenticateServerRequest(request,{
+      explicitWorkspace:true,workspaceId,
+      requiredPermission:method==="GET"?"core:read":method==="DELETE"?"core:delete":"core:write",
+    });
+    if (!auth.ok) return auth.response;
+    const actor=auth.principal;
+    if (params.has("schemaVersion")) z.literal("1").parse(params.get("schemaVersion"));
+    params.delete("workspace");
+    params.delete("schemaVersion");
+    const stream=params.get("stream")==="sse" || request.headers.get("accept")?.includes("text/event-stream");
+    params.delete("stream");
+    if (method==="GET") return noStoreJson(await read(actor,params));
+    if (method==="DELETE") return noStoreJson(await remove(actor,params));
+    const input=(method==="POST"?CreateAsyncPortalSchema:UpdateAsyncPortalSchema).parse(await request.json());
+    const run=()=>method==="POST"?create(actor,input,request.headers.get("idempotency-key")):update(actor,input);
+    if (!stream) {
+      const output=await run();
+      return noStoreJson(output,{status:method==="POST"&&!output.replayed?201:200});
+    }
+    const encoder = new TextEncoder();
+    let cancelled=false;
+    return new Response(new ReadableStream({
+      cancel() {cancelled=true;},
+      async start(controller) {
+        const send=(name:string,data:unknown)=>{
+          if (!cancelled) controller.enqueue(encoder.encode("event: "+name+"\ndata: "+JSON.stringify(data)+"\n\n"));
+        };
+        send("started",{feature:"R04-F07",schemaVersion:1});
+        try {send("completed",await run());}
+        catch(error) {
+          const {status,code,message}=failure(error);
+          send("failed",{status,code,message});
+        } finally {if (!cancelled) controller.close();}
+      },
+    }),{headers:{"Content-Type":"text/event-stream","Cache-Control":"no-store","X-Accel-Buffering":"no"}});
+  } catch(error) {
+    const {status,code,message}=failure(error);
+    return noStoreJson({error:{code,message}},{status});
   }
-
-  return crypto.randomUUID();
 }
 
-function wantsSseStream(request: Request): boolean {
-  const url = new URL(request.url);
-  if (url.searchParams.get("stream") === "sse") {
-    return true;
-  }
-  const accept = request.headers.get("accept") ?? "";
-  return accept.toLowerCase().includes("text/event-stream");
-}
-
-export function createAsyncPortalRouteHandlers(
-  deps: AsyncPortalRouteHandlerDeps = {},
-): AsyncPortalRouteHandlers {
-  const service = new RecruiterAsyncScreenPortalsService({
-    repository: deps.repository ?? createAsyncPortalSupabaseRepository(),
-    circuitBreaker: deps.circuitBreaker,
-    rateLimiter: deps.rateLimiter,
-  });
-
-  return {
-    async GET(request: Request): Promise<Response> {
-      const auth = await authenticateServerRequest(request, {
-        requiredPermission: "core:read",
-        lookup: deps.authLookup,
-      });
-      if (!auth.ok) {
-        return auth.response;
-      }
-
-      try {
-        const url = new URL(request.url);
-        const id = url.searchParams.get("id");
-        if (id) {
-          const data = await service.getById(auth.principal, id);
-          return noStoreJson({ data }, { status: 200 });
-        }
-
-        const rawLimit = url.searchParams.get("limit");
-        const parsedLimit = rawLimit !== null ? Number(rawLimit) : undefined;
-        const data = await service.list(auth.principal, parsedLimit);
-        return noStoreJson({ data, count: data.length }, { status: 200 });
-      } catch (error) {
-        return handleRouteError(error);
-      }
-    },
-
-    async POST(request: Request): Promise<Response> {
-      const auth = await authenticateServerRequest(request, {
-        requiredPermission: "core:write",
-        lookup: deps.authLookup,
-      });
-      if (!auth.ok) {
-        return auth.response;
-      }
-
-      try {
-        const body = await parseJsonBody(request);
-        const idempotencyKey = extractIdempotencyKey(request, body);
-        const result = await service.createPortal(
-          auth.principal,
-          body,
-          idempotencyKey,
-        );
-
-        if (wantsSseStream(request)) {
-          return buildSseProgressResponse([
-            {
-              event: "portal.validated",
-              data: {
-                id: result.data.id,
-                status: result.data.status,
-                replayed: result.replayed,
-              },
-            },
-            {
-              event: "portal.ready",
-              data: {
-                data: result.data,
-                event: result.event,
-                replayed: result.replayed,
-              },
-            },
-          ]);
-        }
-
-        return noStoreJson(
-          {
-            data: result.data,
-            event: result.event,
-            replayed: result.replayed,
-          },
-          { status: result.replayed ? 200 : 201 },
-        );
-      } catch (error) {
-        return handleRouteError(error);
-      }
-    },
-
-    async PATCH(request: Request): Promise<Response> {
-      const auth = await authenticateServerRequest(request, {
-        requiredPermission: "core:write",
-        lookup: deps.authLookup,
-      });
-      if (!auth.ok) {
-        return auth.response;
-      }
-
-      try {
-        const body = await parseJsonBody(request);
-        const result = await service.updatePortal(auth.principal, body);
-        return noStoreJson(
-          {
-            data: result.data,
-            event: result.event,
-          },
-          { status: 200 },
-        );
-      } catch (error) {
-        return handleRouteError(error);
-      }
-    },
-
-    async DELETE(request: Request): Promise<Response> {
-      const auth = await authenticateServerRequest(request, {
-        requiredPermission: "core:delete",
-        lookup: deps.authLookup,
-      });
-      if (!auth.ok) {
-        return auth.response;
-      }
-
-      try {
-        const url = new URL(request.url);
-        let id = url.searchParams.get("id") ?? "";
-
-        if (!id) {
-          const body = await parseJsonBody(request);
-          if (body && typeof body === "object" && !Array.isArray(body)) {
-            const record = body as Record<string, unknown>;
-            if (typeof record.id === "string") {
-              id = record.id;
-            }
-          }
-        }
-
-        const result = await service.remove(auth.principal, id);
-        return noStoreJson(result, { status: 200 });
-      } catch (error) {
-        return handleRouteError(error);
-      }
-    },
-  };
-}
-
-const defaultHandlers = createAsyncPortalRouteHandlers({
-  repository: createAsyncPortalSupabaseRepository(),
-});
-
-export const GET = defaultHandlers.GET;
-export const POST = defaultHandlers.POST;
-export const PATCH = defaultHandlers.PATCH;
-export const DELETE = defaultHandlers.DELETE;
+export {handle as GET,handle as POST,handle as PATCH,handle as DELETE};

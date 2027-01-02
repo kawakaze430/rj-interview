@@ -24,7 +24,8 @@ const HttpsUrlSchema = z
     { message: "targetWebhookUrl must use the https:// scheme." },
   );
 
-export const CreateAsyncPortalSchema = z.object({
+export const CreateAsyncPortalSchema = z.strictObject({
+  schemaVersion: z.literal(1).optional(),
   portalTitle: z
     .string()
     .trim()
@@ -51,7 +52,8 @@ export const CreateAsyncPortalSchema = z.object({
   simulateDegraded: z.boolean().optional(),
 });
 
-export const UpdateAsyncPortalSchema = z.object({
+export const UpdateAsyncPortalSchema = z.strictObject({
+  schemaVersion: z.literal(1).optional(),
   id: z.string().uuid("id must be a valid UUID."),
   expectedVersion: z
     .number()
@@ -67,7 +69,7 @@ export const UpdateAsyncPortalSchema = z.object({
   simulateDegraded: z.boolean().optional(),
 });
 
-export const DeleteAsyncPortalSchema = z.object({
+export const DeleteAsyncPortalSchema = z.strictObject({
   id: z.string().uuid("id must be a valid UUID."),
 });
 

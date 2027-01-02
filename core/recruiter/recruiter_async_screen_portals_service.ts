@@ -1,416 +1,105 @@
-import crypto from "node:crypto";
-import type {
-  CloudEventEnvelope,
-  CoreExecutionStatus,
-  CoreStateRepository,
-  CoreStateRow,
-} from "../shared/production_kernel";
-import {
-  DomainError,
-  TenantCircuitBreaker,
-  TenantTokenBucketLimiter,
-  buildCloudEvent,
-  computeSha256Hex,
-} from "../shared/production_kernel";
-import type { AuthenticatedPrincipal } from "../../src/lib/server-auth-guard";
-import {
-  buildAsyncPortalPayload,
-  updateAsyncPortalPayload,
-} from "./recruiter_async_screen_portals_adapter";
-import type { AsyncPortalPayload } from "./recruiter_async_screen_portals_schema";
-import {
-  CreateAsyncPortalSchema,
-  DeleteAsyncPortalSchema,
-  UpdateAsyncPortalSchema,
-} from "./recruiter_async_screen_portals_schema";
+import { randomUUID } from "node:crypto";
+import type { AuthenticatedPrincipal } from "@/lib/server-auth-guard";
+import { DomainError, buildCloudEvent, computeSha256Hex, type CoreStateRow } from "../../core/shared/production_kernel";
+import { createAtomicUsageStateRepository } from "../../core/shared/supabase_state_repository";
+import { z } from "zod";
+import { CreateAsyncPortalSchema, UpdateAsyncPortalSchema, type AsyncPortalPayload as Payload } from "./recruiter_async_screen_portals_schema";
+import { buildAsyncPortalPayload, updateAsyncPortalPayload, allowedCallback } from "./recruiter_async_screen_portals_adapter";
 
-export const ASYNC_PORTAL_EVENT_TYPE =
-  "com.vitatalent.r04.recruiter_async_screen_portals.v1";
-export const ASYNC_PORTAL_FEATURE_ID = "R04-F07";
-export const ASYNC_PORTAL_SOURCE =
-  "/api/v2/rj_interview/recruiter-async-screen-portals";
+const table = "rj_interview_core_f07_state_f07";
+const repository = createAtomicUsageStateRepository<Payload>(table);
+const eventType = "com.vitatalent.r04.recruiter_async_screen_portals.v1";
+const source = "/api/v2/rj_interview/recruiter-async-screen-portals";
+type Row = CoreStateRow<Payload>;
 
-export interface RecruiterAsyncScreenPortalsServiceDeps {
-  repository: CoreStateRepository<AsyncPortalPayload>;
-  circuitBreaker?: TenantCircuitBreaker;
-  rateLimiter?: TenantTokenBucketLimiter;
+export const listFilter = z.strictObject({
+  q: z.string().trim().min(1).max(200).optional(),
+  status: z.enum(["PENDING","RUNNING","COMPLETED","DEGRADED","FAILED"]).optional(),
+  limit: z.string().regex(/^(?:[1-9][0-9]?|100)$/).default("50"),
+});
+
+async function owned(actor: AuthenticatedPrincipal, id: string) {
+  const row = await repository.findById(actor.tenantId,z.uuid().parse(id));
+  if (!row || row.actor_id !== actor.actorId) throw new DomainError("NOT_FOUND","Record not found.",404);
+  return row;
 }
 
-export interface CreateAsyncPortalResult {
-  data: CoreStateRow<AsyncPortalPayload>;
-  event: CloudEventEnvelope<CoreStateRow<AsyncPortalPayload>>;
-  replayed: boolean;
+export async function read(actor: AuthenticatedPrincipal, query: URLSearchParams) {
+  if (query.has("id")) {
+    const row = await owned(actor,query.get("id") ?? "");
+    return {data:row};
+  }
+  const {limit,status,q} = listFilter.parse(Object.fromEntries(query));
+  const {supabaseAdmin} = await import("@/lib/supabase/admin");
+  let select = supabaseAdmin.from(table)
+    .select("id,tenant_id,actor_id,status,payload_json,version,audit_checksum,created_at,updated_at")
+    .eq("tenant_id",actor.tenantId).eq("actor_id",actor.actorId);
+  if (status) select = select.eq("status",status);
+  if (q) {
+    const phrase = "%" + q.replace(/[\\%_]/g,"\\$&") + "%";
+    select = select.ilike("payload_json->>portalTitle",phrase);
+  }
+  const {data,error} = await select.order("updated_at",{ascending:false}).order("id").limit(Number(limit));
+  if (error || !data) throw new DomainError("UNAVAILABLE","Could not list your records.",503);
+  return {data:data,count:data.length};
 }
 
-export interface UpdateAsyncPortalResult {
-  data: CoreStateRow<AsyncPortalPayload>;
-  event: CloudEventEnvelope<CoreStateRow<AsyncPortalPayload>>;
+
+
+function result(row: Row,replayed: boolean) {
+  return { data:row, replayed, event: buildCloudEvent({
+    source,type:eventType,tenantId:row.tenant_id,subject:row.id,auditChecksum:row.audit_checksum,
+    data:{id:row.id,version:row.version,status:row.status},
+  }) };
 }
 
-export interface DeleteAsyncPortalResult {
-  deleted: true;
-  id: string;
+export async function create(actor: AuthenticatedPrincipal, raw: unknown, header: string | null) {
+  const input = CreateAsyncPortalSchema.parse(raw);
+  const {tenantId,actorId} = actor;
+  const requestFingerprint = computeSha256Hex({actorId,tenantId,input});
+  const key = header === null ? requestFingerprint : z.string().trim().min(1).max(200).parse(header);
+  const id = randomUUID();
+  if (input.targetWebhookUrl && !allowedCallback(tenantId,input.targetWebhookUrl))
+    throw new DomainError("DESTINATION_DENIED","Choose an approved callback for this workspace.",403);
+  const payload=buildAsyncPortalPayload(input,input.simulateDegraded===true);
+  const status = payload.degradedMode ? "DEGRADED" : "COMPLETED";
+  const {row,replayed} = await repository.insertWithUsage({
+    id,tenant_id:tenantId,actor_id:actorId,idempotency_key:key,status,payload_json:payload,
+    audit_checksum:computeSha256Hex({tenantId,actorId,id,version:1,status,payload}),
+  },{units:1,eventType,requestFingerprint});
+  return result(row,replayed);
 }
 
-function buildTargetBreakerKey(
-  tenantId: string,
-  targetWebhookUrl?: string | null,
-): string {
-  if (!targetWebhookUrl) {
-    return tenantId;
-  }
-  try {
-    const parsed = new URL(targetWebhookUrl);
-    return `${tenantId}:${parsed.host.toLowerCase()}`;
-  } catch {
-    return tenantId;
-  }
+async function commit(actor: AuthenticatedPrincipal, row: Row, payload: Payload | null) {
+  const {supabaseAdmin} = await import("@/lib/supabase/admin");
+  const {data,error} = await supabaseAdmin.rpc("r04_f07_change",{
+    p_tenant:actor.tenantId,p_actor:actor.actorId,p_id:row.id,p_version:row.version,p_body:payload,
+    p_digest:computeSha256Hex({id:row.id,previous:row.audit_checksum,version:row.version+1,payload}),
+  });
+  if (error?.code === "P0409") throw new DomainError("VERSION_CONFLICT","Reload before retrying.",409);
+  if (error?.code === "42501") throw new DomainError("FORBIDDEN","Workspace access required.",403);
+  if (error || !data) throw new DomainError("WRITE_FAILED","Change could not be saved.",503);
+  return data as Row;
 }
 
-export class RecruiterAsyncScreenPortalsService {
-  private readonly repository: CoreStateRepository<AsyncPortalPayload>;
-  private readonly circuitBreaker: TenantCircuitBreaker;
-  private readonly rateLimiter: TenantTokenBucketLimiter;
-
-  constructor(deps: RecruiterAsyncScreenPortalsServiceDeps) {
-    this.repository = deps.repository;
-    this.circuitBreaker = deps.circuitBreaker ?? new TenantCircuitBreaker();
-    this.rateLimiter = deps.rateLimiter ?? new TenantTokenBucketLimiter();
+export async function update(actor: AuthenticatedPrincipal,raw: unknown) {
+  const input = UpdateAsyncPortalSchema.parse(raw);
+  const row = await owned(actor,input.id);
+  if (row.version !== input.expectedVersion) throw new DomainError("VERSION_CONFLICT","Reload before retrying.",409);
+  if (input.triggerRetry && row.payload_json.targetWebhookUrl) {
+    if (!allowedCallback(actor.tenantId,row.payload_json.targetWebhookUrl))
+      throw new DomainError("DESTINATION_DENIED","Callback authorization revoked.",403);
+    if (row.payload_json.retryCount >= row.payload_json.maxRetries || Date.parse(row.payload_json.expiresAt) <= Date.now())
+      throw new DomainError("RETRY_LIMIT","Portal retry budget or deadline reached.",409);
   }
+  const payload=updateAsyncPortalPayload(row.payload_json,input,input.simulateDegraded===true);
+  return result(await commit(actor,row,payload),false);
+}
 
-  private enforceRateLimit(tenantId: string): void {
-    const decision = this.rateLimiter.consume(tenantId, 1);
-    if (!decision.allowed) {
-      throw new DomainError(
-        "RATE_LIMIT_EXCEEDED",
-        "Tenant rate limit exceeded for async screen portals.",
-        429,
-        {
-          remaining: decision.remaining,
-          retryAfterSeconds: decision.retryAfterSeconds,
-        },
-      );
-    }
-  }
-
-  private evaluateCircuitState(
-    tenantId: string,
-    targetWebhookUrl: string | null | undefined,
-    simulateDegraded: boolean | undefined,
-  ): { degradedMode: boolean; fallbackReason?: string } {
-    const targetKey = buildTargetBreakerKey(tenantId, targetWebhookUrl);
-
-    if (simulateDegraded) {
-      this.circuitBreaker.recordFailure(targetKey);
-      return {
-        degradedMode: true,
-        fallbackReason:
-          "Simulated degraded mode requested; webhook delivery deferred to retry queue.",
-      };
-    }
-
-    if (
-      this.circuitBreaker.isOpen(tenantId) ||
-      (targetKey !== tenantId && this.circuitBreaker.isOpen(targetKey))
-    ) {
-      return {
-        degradedMode: true,
-        fallbackReason:
-          "Circuit breaker is open for tenant/target webhook; delivery queued with backoff.",
-      };
-    }
-
-    this.circuitBreaker.recordSuccess(targetKey);
-    return { degradedMode: false };
-  }
-
-  async createPortal(
-    principal: AuthenticatedPrincipal,
-    rawInput: unknown,
-    idempotencyKey: string,
-  ): Promise<CreateAsyncPortalResult> {
-    this.enforceRateLimit(principal.tenantId);
-
-    const normalizedKey = idempotencyKey.trim();
-    if (normalizedKey.length === 0 || normalizedKey.length > 256) {
-      throw new DomainError(
-        "INVALID_IDEMPOTENCY_KEY",
-        "Idempotency key must be between 1 and 256 characters.",
-        400,
-      );
-    }
-
-    const parsed = CreateAsyncPortalSchema.safeParse(rawInput);
-    if (!parsed.success) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Invalid async screen portal creation payload.",
-        400,
-        { issues: parsed.error.issues },
-      );
-    }
-
-    // Idempotency replay check before any state mutation or usage ledger write.
-    const existing = await this.repository.findByIdempotencyKey(
-      principal.tenantId,
-      normalizedKey,
-    );
-    if (existing) {
-      const replayEvent = buildCloudEvent({
-        source: ASYNC_PORTAL_SOURCE,
-        type: ASYNC_PORTAL_EVENT_TYPE,
-        subject: existing.id,
-        tenantId: principal.tenantId,
-        auditChecksum: existing.audit_checksum,
-        data: existing,
-      });
-      return {
-        data: existing,
-        event: replayEvent,
-        replayed: true,
-      };
-    }
-
-    const { degradedMode, fallbackReason } = this.evaluateCircuitState(
-      principal.tenantId,
-      parsed.data.targetWebhookUrl,
-      parsed.data.simulateDegraded,
-    );
-
-    const payload = buildAsyncPortalPayload(
-      parsed.data,
-      degradedMode,
-      fallbackReason,
-    );
-    const id = crypto.randomUUID();
-    const status: CoreExecutionStatus = degradedMode ? "DEGRADED" : "COMPLETED";
-    const auditChecksum = computeSha256Hex({
-      id,
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: ASYNC_PORTAL_FEATURE_ID,
-      idempotency_key: normalizedKey,
-      status,
-      payload,
-    });
-
-    const inserted = await this.repository.insert({
-      id,
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      idempotency_key: normalizedKey,
-      status,
-      payload_json: payload,
-      audit_checksum: auditChecksum,
-    });
-
-    await this.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: ASYNC_PORTAL_FEATURE_ID,
-      resource_id: inserted.id,
-      units_consumed: Math.max(1, payload.questionCount),
-      event_type: ASYNC_PORTAL_EVENT_TYPE,
-      audit_checksum: inserted.audit_checksum,
-    });
-
-    const event = buildCloudEvent({
-      source: ASYNC_PORTAL_SOURCE,
-      type: ASYNC_PORTAL_EVENT_TYPE,
-      subject: inserted.id,
-      tenantId: principal.tenantId,
-      auditChecksum: inserted.audit_checksum,
-      data: inserted,
-    });
-
-    return {
-      data: inserted,
-      event,
-      replayed: false,
-    };
-  }
-
-  async list(
-    principal: AuthenticatedPrincipal,
-    limit = 50,
-  ): Promise<CoreStateRow<AsyncPortalPayload>[]> {
-    this.enforceRateLimit(principal.tenantId);
-    const safeLimit = Number.isFinite(limit)
-      ? Math.min(Math.max(1, Math.floor(limit)), 100)
-      : 50;
-    return this.repository.listByTenant(principal.tenantId, safeLimit);
-  }
-
-  async getById(
-    principal: AuthenticatedPrincipal,
-    id: string,
-  ): Promise<CoreStateRow<AsyncPortalPayload>> {
-    this.enforceRateLimit(principal.tenantId);
-
-    const parsed = DeleteAsyncPortalSchema.safeParse({ id });
-    if (!parsed.success) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Portal id must be a valid UUID.",
-        400,
-        { issues: parsed.error.issues },
-      );
-    }
-
-    const row = await this.repository.findById(
-      principal.tenantId,
-      parsed.data.id,
-    );
-    if (!row) {
-      throw new DomainError(
-        "NOT_FOUND",
-        "Recruiter async screen portal not found.",
-        404,
-      );
-    }
-
-    return row;
-  }
-
-  async updatePortal(
-    principal: AuthenticatedPrincipal,
-    rawInput: unknown,
-  ): Promise<UpdateAsyncPortalResult> {
-    this.enforceRateLimit(principal.tenantId);
-
-    const parsed = UpdateAsyncPortalSchema.safeParse(rawInput);
-    if (!parsed.success) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Invalid async screen portal update payload.",
-        400,
-        { issues: parsed.error.issues },
-      );
-    }
-
-    const existing = await this.repository.findById(
-      principal.tenantId,
-      parsed.data.id,
-    );
-    if (!existing) {
-      throw new DomainError(
-        "NOT_FOUND",
-        "Recruiter async screen portal not found.",
-        404,
-      );
-    }
-
-    if (existing.version !== parsed.data.expectedVersion) {
-      throw new DomainError(
-        "VERSION_CONFLICT",
-        "Async screen portal version mismatch; refresh and retry.",
-        409,
-        {
-          expectedVersion: parsed.data.expectedVersion,
-          currentVersion: existing.version,
-        },
-      );
-    }
-
-    const { degradedMode, fallbackReason } = this.evaluateCircuitState(
-      principal.tenantId,
-      existing.payload_json.targetWebhookUrl,
-      parsed.data.simulateDegraded,
-    );
-
-    const updatedPayload = updateAsyncPortalPayload(
-      existing.payload_json,
-      parsed.data,
-      degradedMode,
-      fallbackReason,
-    );
-    const status: CoreExecutionStatus = degradedMode ? "DEGRADED" : "COMPLETED";
-    const auditChecksum = computeSha256Hex({
-      id: existing.id,
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: ASYNC_PORTAL_FEATURE_ID,
-      version: parsed.data.expectedVersion + 1,
-      status,
-      payload: updatedPayload,
-    });
-
-    const updated = await this.repository.updateWithOptimisticLock({
-      tenantId: principal.tenantId,
-      id: parsed.data.id,
-      expectedVersion: parsed.data.expectedVersion,
-      status,
-      payload_json: updatedPayload,
-      audit_checksum: auditChecksum,
-    });
-
-    if (!updated) {
-      throw new DomainError(
-        "VERSION_CONFLICT",
-        "Async screen portal was concurrently modified; refresh and retry.",
-        409,
-        {
-          expectedVersion: parsed.data.expectedVersion,
-        },
-      );
-    }
-
-    await this.repository.recordUsage({
-      tenant_id: principal.tenantId,
-      actor_id: principal.actorId,
-      feature_id: ASYNC_PORTAL_FEATURE_ID,
-      resource_id: updated.id,
-      units_consumed: 1,
-      event_type: ASYNC_PORTAL_EVENT_TYPE,
-      audit_checksum: updated.audit_checksum,
-    });
-
-    const event = buildCloudEvent({
-      source: ASYNC_PORTAL_SOURCE,
-      type: ASYNC_PORTAL_EVENT_TYPE,
-      subject: updated.id,
-      tenantId: principal.tenantId,
-      auditChecksum: updated.audit_checksum,
-      data: updated,
-    });
-
-    return {
-      data: updated,
-      event,
-    };
-  }
-
-  async remove(
-    principal: AuthenticatedPrincipal,
-    id: string,
-  ): Promise<DeleteAsyncPortalResult> {
-    this.enforceRateLimit(principal.tenantId);
-
-    const parsed = DeleteAsyncPortalSchema.safeParse({ id });
-    if (!parsed.success) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Portal id must be a valid UUID.",
-        400,
-        { issues: parsed.error.issues },
-      );
-    }
-
-    const deleted = await this.repository.deleteById(
-      principal.tenantId,
-      parsed.data.id,
-    );
-    if (!deleted) {
-      throw new DomainError(
-        "NOT_FOUND",
-        "Recruiter async screen portal not found.",
-        404,
-      );
-    }
-
-    return {
-      deleted: true,
-      id: parsed.data.id,
-    };
-  }
+export async function remove(actor: AuthenticatedPrincipal,query: URLSearchParams) {
+  const row = await owned(actor,query.get("id") ?? "");
+  if (query.has("expectedVersion") && Number(query.get("expectedVersion")) !== row.version)
+    throw new DomainError("VERSION_CONFLICT","Reload before retrying.",409);
+  await commit(actor,row,null);
+  return {deleted:true,id:row.id};
 }
