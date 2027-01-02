@@ -220,6 +220,20 @@ export async function authenticateServerRequest(
   }
 }
 
+// Next can reconstruct the request URL from an internal listener address.
+// Only the deployment configuration can supply an alternative browser origin.
+function matchesSessionOrigin(request: Request, origin: string) {
+  const publicUrl = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (!publicUrl) return new URL(request.url).origin === origin;
+  try {
+    const trusted = new URL(publicUrl);
+    return (trusted.protocol === "https:" || trusted.protocol === "http:") &&
+      !trusted.username && !trusted.password && trusted.origin === origin;
+  } catch {
+    return false;
+  }
+}
+
 async function authenticate(request: Request, options: AuthenticateOptions): Promise<AuthGuardResult> {
   const lookup = options.lookup ?? createSupabaseAuthLookup();
   const now = options.now ?? (() => new Date());
@@ -294,7 +308,7 @@ async function authenticate(request: Request, options: AuthenticateOptions): Pro
     const origin = request.headers.get("origin");
     const site = request.headers.get("sec-fetch-site");
     if (!["GET", "HEAD", "OPTIONS"].includes(request.method) &&
-        ((origin !== null && origin !== new URL(request.url).origin) || site === "cross-site")) {
+        ((origin !== null && !matchesSessionOrigin(request, origin)) || site === "cross-site")) {
       return { ok: false, response: noStoreJson(
         { error: { code: "FORBIDDEN", message: "Cross-origin session mutation denied." } }, { status: 403 },
       ) };
