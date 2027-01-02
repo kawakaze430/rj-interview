@@ -13,6 +13,7 @@ import {
 } from "../shared/production_kernel";
 import {
   evaluateQuestionBankPolicy,
+  verifyBankRevision,
   updateQuestionBankPolicy,
 } from "./r19_resume_grounded_question_bank_adapter";
 import type {
@@ -28,6 +29,13 @@ export interface QuestionBankExecutionResult {
   record: CoreStateRow<QuestionBankPayload>;
   event: CloudEventEnvelope<QuestionBankPayload>;
   replayed: boolean;
+}
+
+function verified(row: CoreStateRow<QuestionBankPayload>) {
+  if (!verifyBankRevision(row.payload_json)) {
+    throw new DomainError("INVALID_AUDIT_CHAIN", "Stored revision failed integrity verification.", 409);
+  }
+  return row;
 }
 
 export class R19ResumeGroundedQuestionBankService {
@@ -70,7 +78,7 @@ export class R19ResumeGroundedQuestionBankService {
         throw new DomainError("IDEMPOTENCY_CONFLICT", "Request key already used.", 409);
       }
       return {
-        record: existing,
+        record: verified(existing),
         event: buildCloudEvent({
           source: "/api/v2/rj_interview/r19-resume-grounded-question-bank",
           type: F05_EVENT_TYPE,
@@ -116,7 +124,7 @@ export class R19ResumeGroundedQuestionBankService {
           requestFingerprint: computeSha256Hex({ actor: principal.actorId, input: input }),
         })
       : null;
-    const record = commit ? commit.row : await repository.insert(state);
+    const record = verified(commit ? commit.row : await repository.insert(state));
     if (!commit) {
       await this.deps.repository.recordUsage({
         tenant_id: principal.tenantId,
@@ -148,7 +156,7 @@ export class R19ResumeGroundedQuestionBankService {
     limit = 50,
     filters?: Parameters<CoreStateRepository<never>["listByTenant"]>[2],
   ): Promise<CoreStateRow<QuestionBankPayload>[]> {
-    return this.deps.repository.listByTenant(principal.tenantId, limit, filters);
+    return (await this.deps.repository.listByTenant(principal.tenantId, limit, filters)).map(verified);
   }
 
   async getById(
@@ -159,7 +167,7 @@ export class R19ResumeGroundedQuestionBankService {
     if (!row) {
       throw new DomainError("NOT_FOUND", "Resume-grounded question bank not found.", 404);
     }
-    return row;
+    return verified(row);
   }
 
   async updateBank(

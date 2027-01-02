@@ -130,6 +130,38 @@ export function verifyAuditChainIntegrity(chain: AuditChainLink[]): boolean {
   return true;
 }
 
+// Evaluate a closed vocabulary. Never evaluate tenant-provided source code.
+function enforceRules(
+  rules: QuestionBankPayload["policyRules"], order: string[], claims: ResumeClaim[],
+  blind: boolean, signed: boolean,
+) {
+  const passed = new Set<string>();
+  if (new Set(claims.map(c => c.claimId)).size !== claims.length) {
+    throw new DomainError("INVALID_CLAIMS", "Claim IDs must be unique.", 400);
+  }
+  for (const id of order) {
+    const rule = rules.find(item => item.id === id);
+    if (!rule) throw new DomainError("INVALID_POLICY", "Unknown policy node.", 400);
+    const expression = rule.expression.toLowerCase().replace(/\s+/g, " ").trim();
+    let ok: boolean;
+    if (rule.category === "resume_grounding" && ["require claims", "claims.length > 0"].includes(expression)) {
+      ok = claims.length > 0;
+    } else if (rule.category === "blind_redaction" && expression === "strip_pii == true") {
+      ok = blind;
+    } else if (rule.category === "compliance_boundary" && expression === "signature_verified == true") {
+      ok = signed;
+    } else if (rule.category === "difficulty_gate" && /^claims\.length >= ([1-9]|1[0-9]|2[0-5])$/.test(expression)) {
+      ok = claims.length >= Number(expression.split(" ").at(-1));
+    } else {
+      throw new DomainError("INVALID_POLICY", "Unsupported policy expression.", 400);
+    }
+    if (ok && rule.dependsOn.every(dep => passed.has(dep))) passed.add(id);
+    else if (rule.failClosed || rule.category !== "difficulty_gate") {
+      throw new DomainError("POLICY_DENIED", "Question bank does not satisfy its policy.", 403);
+    }
+  }
+}
+
 export function evaluateQuestionBankPolicy(
   input: CreateQuestionBankInput,
   degradedMode: boolean,
@@ -169,6 +201,7 @@ export function evaluateQuestionBankPolicy(
     signatureVerified = true;
   }
 
+  enforceRules(input.policyRules, evaluatedRuleOrder, input.claims, input.blindRedaction, signatureVerified);
   const sanitizedClaims = input.blindRedaction
     ? input.claims.map(sanitizeClaimDisplay)
     : input.claims;
@@ -202,7 +235,7 @@ export function evaluateQuestionBankPolicy(
 }
 
 export function verifyBankRevision(bank: QuestionBankPayload): boolean {
-  if (!Array.isArray(bank.auditChain) || !verifyAuditChainIntegrity(bank.auditChain)) return false;
+  if (!Array.isArray(bank.auditChain) || !bank.auditChain.length || !verifyAuditChainIntegrity(bank.auditChain)) return false;
   const head = bank.auditChain[bank.auditChain.length - 1];
   const { resumeDigestSha256, claims, targetRole, policyRules, evaluatedRuleOrder,
     questions, signatureVerified } = bank;
@@ -242,6 +275,7 @@ export function updateQuestionBankPolicy(
 
   const signatureVerified = existing.signatureVerified && input.claims === undefined &&
     Boolean(existing.auditChain.at(-1)?.payloadDigest);
+  enforceRules(policyRules, evaluatedRuleOrder, rawClaims, existing.blindRedaction, signatureVerified);
   const payloadDigest = computeSha256Hex({
     resumeDigestSha256: existing.resumeDigestSha256,
     claims: sanitizedClaims, policyRules, signatureVerified, targetRole,

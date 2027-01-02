@@ -92,3 +92,22 @@ test("the current bank must match the audited revision", () => {
   assert.equal(verifyBankRevision({ ...bank, questions: [] }), false);
   assert.equal(verifyBankRevision({ ...bank, claims: [] }), false);
 });
+
+test("policy nodes enforce dependencies during creation, fallback and revision", () => {
+  const rule = payload.policyRules[0];
+  const blind = { ...rule, id: "blind", category: "blind_redaction" as const, expression: "strip_pii == true" };
+  const grounding = { ...rule, dependsOn: ["blind"], expression: "claims.length > 0" };
+  const subject = { ...payload, policyRules: [grounding, blind] };
+  const bank = evaluateQuestionBankPolicy(subject, false);
+  assert.deepEqual(bank.evaluatedRuleOrder, ["blind", "grounding"]);
+  for (const fallback of [true, false]) {
+    assert.throws(() => evaluateQuestionBankPolicy({ ...subject, blindRedaction: false }, fallback),
+      { code: "POLICY_DENIED" });
+    assert.throws(() => evaluateQuestionBankPolicy({ ...payload,
+      policyRules: [{ ...rule, expression: "allow anything" }] }, fallback), { code: "INVALID_POLICY" });
+    assert.throws(() => updateQuestionBankPolicy(bank, {
+      id: "970a5979-bbc5-43d2-ad23-38d72822cc80", expectedVersion: 1, simulateDegraded: fallback,
+      policyRules: [{ ...rule, category: "compliance_boundary", expression: "signature_verified == true" }],
+    }, fallback), { code: "POLICY_DENIED" });
+  }
+});
