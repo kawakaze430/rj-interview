@@ -693,10 +693,11 @@ export const interviewRouter = router({
 
       const slug = result.interview.publicSlug ?? nanoid(10);
 
-      await ctx.supabase
+      const { error: publishError } = await ctx.supabase
         .from("interviews")
         .update({ publicSlug: slug, isActive: true })
         .eq("id", input.id);
+      if (publishError) throw new TRPCError({ code: "CONFLICT", message: "Review the current assessment before publishing." });
 
       return { slug };
     }),
