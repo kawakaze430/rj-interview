@@ -84,6 +84,11 @@ console.log(
   `[run-node-tests-json] status=${report.status} total=${total} passed=${passed} failed=${failed} skipped=${skipped} durationMs=${durationMs}`,
 );
 if (failures.length > 0) {
+  // Report the failing test location without echoing payloads or assertion values.
+  for (const line of stdout.split(/\r?\n/)) {
+    const frame = line.match(/\b(tests\/[\w./-]+\.test\.ts:\d+:\d+)\b/);
+    if (frame) console.error("  Test location:", frame[1]);
+  }
   for (const f of failures) {
     console.error(`  FAIL: ${f}`);
   }
