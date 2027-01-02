@@ -83,7 +83,7 @@ const FEATURES: readonly StudioFeatureConfig[] = [
         resourceId: "sess-100",
         relation: "editor",
         subjectType: "user",
-        subjectId: "user-lead-01",
+        subjectId: "self",
       },
       permission: "write",
       consistencyMode: "fully_consistent",
