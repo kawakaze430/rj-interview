@@ -1,113 +1,70 @@
-import crypto from "node:crypto";
-import {
-  computeSha256Hex,
-  type CoreStateRepository,
-} from "../../core/shared/production_kernel";
-import { createSupabaseStateRepository } from "../../core/shared/supabase_state_repository";
-import type {
-  CreateRebacCheckInput,
-  OutboxEntry,
-  RebacCheckPayload,
-  UpdateRebacCheckInput,
-} from "./r22_authzed_rebac_tenant_isolation_schema";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { TenantCircuitBreaker, DomainError, computeSha256Hex } from "../../core/shared/production_kernel";
+import type { AuthenticatedPrincipal } from "@/lib/server-auth-guard";
+import type { CreateRebacCheckInput, RebacCheckPayload, UpdateRebacCheckInput } from "./r22_authzed_rebac_tenant_isolation_schema";
 
-export function createRebacSupabaseRepository(): CoreStateRepository<RebacCheckPayload> {
-  return createSupabaseStateRepository<RebacCheckPayload>(
-    "rj_interview_reliability_incidents_f09",
-  );
-}
+const circuit=TenantCircuitBreaker.shared("r22.permissions");
+export const proofSchema=z.object({
+  checkedAt:z.object({token:z.string().min(1).max(2048)}),
+  permissionship:z.enum(["PERMISSIONSHIP_HAS_PERMISSION","PERMISSIONSHIP_NO_PERMISSION","PERMISSIONSHIP_CONDITIONAL_PERMISSION"]),
+});
+type Actor=Pick<AuthenticatedPrincipal,"tenantId"|"actorId"|"permissions">;
 
-const RELATION_PERMISSION_MATRIX: Record<string, readonly string[]> = {
-  owner: ["read", "write", "delete", "admin", "share"],
-  admin: ["read", "write", "delete", "admin", "share"],
-  editor: ["read", "write", "share"],
-  interviewer: ["read", "write"],
-  viewer: ["read"],
-  candidate: ["read"],
-};
-
-export function evaluateRebacDecision(
-  tenantId: string,
-  input: CreateRebacCheckInput,
-  degradedMode: boolean,
-  fallbackReason?: string,
-): RebacCheckPayload {
-  const granted = RELATION_PERMISSION_MATRIX[input.tuple.relation] ?? [];
-  // Fail-closed on write/delete/admin when degraded in fully_consistent mode
-  const isMutating =
-    input.permission === "write" ||
-    input.permission === "delete" ||
-    input.permission === "admin" ||
-    input.permission === "share";
-
-  let allowed = granted.includes(input.permission);
-  let decisionReason = allowed
-    ? `Granted by OWN-19 relation '${input.tuple.relation}' on '${input.tuple.resourceType}:${input.tuple.resourceId}'.`
-    : `Denied: relation '${input.tuple.relation}' does not grant '${input.permission}'.`;
-
-  if (degradedMode && isMutating) {
-    allowed = false;
-    decisionReason =
-      "Fail-closed: mutating ReBAC permission denied while R22 circuit breaker/degraded mode is active.";
+export function permissionRequest(actor:Actor,input:CreateRebacCheckInput) {
+  const {tuple,permission}=input;
+  if(tuple.subjectType!=="user" || (tuple.subjectId!=="self" && tuple.subjectId!==actor.actorId) ||
+    !/^[a-zA-Z0-9_-]+$/.test(tuple.resourceId) ||
+    (tuple.resourceType==="workspace" && tuple.resourceId!==actor.tenantId)) {
+    throw new DomainError("FORBIDDEN","Only your own scoped resources can be checked.",403);
   }
-
-  const zedToken =
-    input.zedToken ??
-    computeSha256Hex({
-      tenantId,
-      tuple: input.tuple,
-      consistencyMode: input.consistencyMode,
-      ts: Math.floor(Date.now() / 1000),
-    }).slice(0, 32);
-
-  const outboxEntry: OutboxEntry = {
-    outboxId: crypto.randomUUID(),
-    eventType: "com.vitatalent.r04.r22_authzed_rebac_tenant_isolation.v1",
-    status: input.simulateOutboxFailure || degradedMode ? "PENDING" : "DELIVERED",
-    attempts: 1,
-    checksum: computeSha256Hex({ tenantId, tuple: input.tuple, zedToken, allowed }),
-    updatedAt: new Date().toISOString(),
-  };
-
   return {
-    tuple: input.tuple,
-    permission: input.permission,
-    allowed,
-    decisionReason,
-    zedToken,
-    consistencyMode: input.consistencyMode,
-    outbox: [outboxEntry],
-    degradedMode,
-    ...(fallbackReason ? { fallbackReason } : {}),
+    resource:{objectType:tuple.resourceType,objectId:actor.tenantId+":"+tuple.resourceId},
+    subject:{object:{objectType:"user",objectId:actor.tenantId+":"+actor.actorId}},
+    permission, consistency:{fullyConsistent:true},
   };
 }
 
-export function updateRebacPayload(
-  existing: RebacCheckPayload,
-  input: UpdateRebacCheckInput,
-  degradedMode: boolean,
-  fallbackReason?: string,
-): RebacCheckPayload {
-  const updatedOutbox: OutboxEntry[] = input.replayOutbox
-    ? existing.outbox.map((entry) =>
-        entry.status === "PENDING"
-          ? {
-              ...entry,
-              status: degradedMode ? "PENDING" : "REPLAYED",
-              attempts: entry.attempts + 1,
-              updatedAt: new Date().toISOString(),
-            }
-          : entry,
-      )
-    : existing.outbox;
-
-  return {
-    ...existing,
-    outbox: updatedOutbox,
-    ...(input.incidentResolutionNote !== undefined
-      ? { incidentResolutionNote: input.incidentResolutionNote }
-      : {}),
-    degradedMode,
-    ...(fallbackReason ? { fallbackReason } : {}),
+export async function authorize(actor:Actor,input:CreateRebacCheckInput):Promise<RebacCheckPayload> {
+  const request=permissionRequest(actor,input);
+  const tuple={...input.tuple,subjectId:actor.actorId};
+  let proof:z.infer<typeof proofSchema>|undefined;
+  const base=process.env.R22_AUTHZED_URL;
+  const token=process.env.R22_AUTHZED_TOKEN;
+  if (base && token && !input.simulateDegraded && !input.simulateOutboxFailure) {
+    try {
+      proof=await circuit.run(actor.tenantId,async()=>{
+        const url=new URL("/v1/permissions/check",base);
+        if(url.protocol!=="https:" || url.username || url.password) throw new Error("Invalid R22 endpoint");
+        const response=await fetch(url,{method:"POST",redirect:"error",cache:"no-store",
+          headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
+          body:JSON.stringify(request),signal:AbortSignal.timeout(1500)});
+        if(!response.ok) throw new Error("Permission check unavailable");
+        return proofSchema.parse(await response.json());
+      });
+    } catch { proof=undefined; }
+  }
+  const local=input.permission==="read"?"core:read":input.permission==="write"?"core:write":"core:admin";
+  const allowed=actor.permissions.includes(local) && proof?.permissionship==="PERMISSIONSHIP_HAS_PERMISSION";
+  const zedToken=proof?.checkedAt.token??"";
+  return { tuple,permission:input.permission,allowed,zedToken,consistencyMode:"fully_consistent",
+    decisionReason:allowed?"Verified by R22.":proof?"Permission denied.":"No current R22 proof.",
+    degradedMode:!proof,...(!proof?{fallbackReason:"R22_UNAVAILABLE"}:{}),
+    outbox:[{outboxId:randomUUID(),eventType:"com.vitatalent.r04.r22_authzed_rebac_tenant_isolation.v1",
+      status:proof?"DELIVERED":"PENDING",attempts:1,updatedAt:new Date().toISOString(),
+      checksum:computeSha256Hex({request,allowed,zedToken})}],
   };
+}
+
+export async function refresh(actor:Actor,previous:RebacCheckPayload,change?:UpdateRebacCheckInput) {
+  const next=await authorize(actor,{tuple:previous.tuple,permission:previous.permission,
+    consistencyMode:"fully_consistent",simulateDegraded:change?.simulateDegraded??false,simulateOutboxFailure:false});
+  const pending=previous.outbox.at(-1);
+  if(change?.replayOutbox && pending?.status==="PENDING"){
+    const entry=next.outbox[0];
+    entry.attempts=pending.attempts+1;
+    entry.outboxId=pending.outboxId;
+    if (!next.degradedMode) entry.status="REPLAYED";
+  }
+  return {...next,incidentResolutionNote:change?.incidentResolutionNote??previous.incidentResolutionNote};
 }

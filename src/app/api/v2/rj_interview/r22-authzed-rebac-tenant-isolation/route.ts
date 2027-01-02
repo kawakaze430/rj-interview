@@ -1,223 +1,63 @@
-import crypto from "node:crypto";
-import {
-  authenticateServerRequest,
-  noStoreJson,
-  type AuthLookupPort,
-} from "@/lib/server-auth-guard";
-import {
-  buildSseProgressResponse,
-  DomainError,
-  TenantCircuitBreaker,
-  TenantTokenBucketLimiter,
-  type CoreStateRepository,
-} from "../../../../../../core/shared/production_kernel";
-import { createRebacSupabaseRepository } from "../../../../../../auth/rebac/r22_authzed_rebac_tenant_isolation_adapter";
-import {
-  CreateRebacCheckSchema,
-  DeleteRebacCheckSchema,
-  UpdateRebacCheckSchema,
-  type RebacCheckPayload,
-} from "../../../../../../auth/rebac/r22_authzed_rebac_tenant_isolation_schema";
-import { R22AuthzedRebacService } from "../../../../../../auth/rebac/r22_authzed_rebac_tenant_isolation_service";
+import { z } from "zod";
+import { authenticateServerRequest, noStoreJson } from "@/lib/server-auth-guard";
+import { DomainError } from "../../../../../../core/shared/production_kernel";
+import { create,read,update,remove } from "../../../../../../auth/rebac/r22_authzed_rebac_tenant_isolation_service";
+import { CreateRebacCheckSchema,UpdateRebacCheckSchema } from "../../../../../../auth/rebac/r22_authzed_rebac_tenant_isolation_schema";
 
-function handleRouteError(err: unknown): Response {
-  if (err instanceof DomainError) {
-    return noStoreJson(
-      {
-        error: {
-          code: err.code,
-          message: err.message,
-          ...(err.details ? { details: err.details } : {}),
-        },
-      },
-      {
-        status: err.status,
-        headers:
-          err.status === 429 && typeof err.details?.retryAfterSeconds === "number"
-            ? { "Retry-After": String(err.details.retryAfterSeconds) }
-            : undefined,
-      },
-    );
-  }
-  return noStoreJson(
-    {
-      error: {
-        code: "INTERNAL_ERROR",
-        message: err instanceof Error ? err.message : "Unexpected internal error.",
-      },
-    },
-    { status: 500 },
-  );
+function failure(error:unknown) {
+  if (error instanceof DomainError) return error;
+  if (error instanceof z.ZodError || error instanceof SyntaxError)
+    return new DomainError("INVALID_REQUEST","Invalid v1 input or query.",400);
+  return new DomainError("UNAVAILABLE","Operation unavailable.",503);
 }
 
-export function createRebacRouteHandlers(deps?: {
-  repository?: CoreStateRepository<RebacCheckPayload>;
-  authLookup?: AuthLookupPort;
-  circuitBreaker?: TenantCircuitBreaker;
-  rateLimiter?: TenantTokenBucketLimiter;
-}) {
-  const repository = deps?.repository ?? createRebacSupabaseRepository();
-  const service = new R22AuthzedRebacService({
-    repository,
-    circuitBreaker: deps?.circuitBreaker,
-    rateLimiter: deps?.rateLimiter,
-  });
-
-  async function GET(request: Request): Promise<Response> {
-    const auth = await authenticateServerRequest(request, {
-      requiredPermission: "core:read",
-      lookup: deps?.authLookup,
+async function handle(request:Request) {
+  try {
+    const method=request.method;
+    const params=new URL(request.url).searchParams;
+    for (const key of params.keys()) {
+      if (params.getAll(key).length!==1) throw new DomainError("AMBIGUOUS_QUERY","Duplicate query parameter.",400);
+    }
+    const workspaceId=z.uuid().optional().parse(params.get("workspace") ?? undefined);
+    const auth=await authenticateServerRequest(request,{
+      explicitWorkspace:true,workspaceId,
+      requiredPermission:method==="GET"?"core:read":method==="DELETE"?"core:delete":"core:write",
     });
     if (!auth.ok) return auth.response;
-
-    try {
-      const url = new URL(request.url);
-      const id = url.searchParams.get("id");
-      if (id) {
-        const record = await service.getById(auth.principal, id);
-        return noStoreJson({ data: record }, { status: 200 });
-      }
-      const limit = Number(url.searchParams.get("limit") ?? "50");
-      const items = await service.list(
-        auth.principal,
-        Number.isFinite(limit) ? limit : 50,
-      );
-      return noStoreJson({ data: items, count: items.length }, { status: 200 });
-    } catch (err) {
-      return handleRouteError(err);
+    const actor=auth.principal;
+    if (params.has("schemaVersion")) z.literal("1").parse(params.get("schemaVersion"));
+    params.delete("workspace");
+    params.delete("schemaVersion");
+    const stream=params.get("stream")==="sse" || request.headers.get("accept")?.includes("text/event-stream");
+    params.delete("stream");
+    if (method==="GET") return noStoreJson(await read(actor,params));
+    if (method==="DELETE") return noStoreJson(await remove(actor,params));
+    const input=(method==="POST"?CreateRebacCheckSchema:UpdateRebacCheckSchema).parse(await request.json());
+    const run=()=>method==="POST"?create(actor,input,request.headers.get("idempotency-key")):update(actor,input);
+    if (!stream) {
+      const output=await run();
+      return noStoreJson(output,{status:method==="POST"&&!output.replayed?201:200});
     }
+    const encoder = new TextEncoder();
+    let cancelled=false;
+    return new Response(new ReadableStream({
+      cancel() {cancelled=true;},
+      async start(controller) {
+        const send=(name:string,data:unknown)=>{
+          if (!cancelled) controller.enqueue(encoder.encode("event: "+name+"\ndata: "+JSON.stringify(data)+"\n\n"));
+        };
+        send("started",{feature:"R04-F09",schemaVersion:1});
+        try {send("completed",await run());}
+        catch(error) {
+          const {status,code,message}=failure(error);
+          send("failed",{status,code,message});
+        } finally {if (!cancelled) controller.close();}
+      },
+    }),{headers:{"Content-Type":"text/event-stream","Cache-Control":"no-store","X-Accel-Buffering":"no"}});
+  } catch(error) {
+    const {status,code,message}=failure(error);
+    return noStoreJson({error:{code,message}},{status});
   }
-
-  async function POST(request: Request): Promise<Response> {
-    const auth = await authenticateServerRequest(request, {
-      requiredPermission: "core:write",
-      lookup: deps?.authLookup,
-    });
-    if (!auth.ok) return auth.response;
-
-    try {
-      const body = await request.json().catch(() => null);
-      const parsed = CreateRebacCheckSchema.safeParse(body);
-      if (!parsed.success) {
-        return noStoreJson(
-          {
-            error: {
-              code: "VALIDATION_ERROR",
-              message: "Invalid R22 Authzed ReBAC check payload.",
-              issues: parsed.error.issues,
-            },
-          },
-          { status: 400 },
-        );
-      }
-
-      const idempotencyKey =
-        request.headers.get("idempotency-key")?.trim() || crypto.randomUUID();
-      const result = await service.checkPermission(
-        auth.principal,
-        parsed.data,
-        idempotencyKey,
-      );
-
-      const url = new URL(request.url);
-      const wantsSse =
-        url.searchParams.get("stream") === "sse" ||
-        request.headers.get("accept")?.includes("text/event-stream");
-      if (wantsSse) {
-        return buildSseProgressResponse([
-          { event: "progress", data: { stage: "rebac_evaluated", percent: 50 } },
-          {
-            event: "completed",
-            data: {
-              replayed: result.replayed,
-              record: result.record,
-              event: result.event,
-            },
-          },
-        ]);
-      }
-
-      return noStoreJson(
-        {
-          data: result.record,
-          event: result.event,
-          replayed: result.replayed,
-        },
-        { status: result.replayed ? 200 : 201 },
-      );
-    } catch (err) {
-      return handleRouteError(err);
-    }
-  }
-
-  async function PATCH(request: Request): Promise<Response> {
-    const auth = await authenticateServerRequest(request, {
-      requiredPermission: "core:write",
-      lookup: deps?.authLookup,
-    });
-    if (!auth.ok) return auth.response;
-
-    try {
-      const body = await request.json().catch(() => null);
-      const parsed = UpdateRebacCheckSchema.safeParse(body);
-      if (!parsed.success) {
-        return noStoreJson(
-          {
-            error: {
-              code: "VALIDATION_ERROR",
-              message: "Invalid ReBAC incident update payload.",
-              issues: parsed.error.issues,
-            },
-          },
-          { status: 400 },
-        );
-      }
-      const result = await service.updateIncident(auth.principal, parsed.data);
-      return noStoreJson(
-        { data: result.record, event: result.event },
-        { status: 200 },
-      );
-    } catch (err) {
-      return handleRouteError(err);
-    }
-  }
-
-  async function DELETE(request: Request): Promise<Response> {
-    const auth = await authenticateServerRequest(request, {
-      requiredPermission: "core:delete",
-      lookup: deps?.authLookup,
-    });
-    if (!auth.ok) return auth.response;
-
-    try {
-      const url = new URL(request.url);
-      const idParam = url.searchParams.get("id");
-      const rawBody = idParam ? { id: idParam } : await request.json().catch(() => null);
-      const parsed = DeleteRebacCheckSchema.safeParse(rawBody);
-      if (!parsed.success) {
-        return noStoreJson(
-          {
-            error: {
-              code: "VALIDATION_ERROR",
-              message: "Valid UUID 'id' is required to delete ReBAC record.",
-              issues: parsed.error.issues,
-            },
-          },
-          { status: 400 },
-        );
-      }
-      await service.remove(auth.principal, parsed.data.id);
-      return noStoreJson({ deleted: true, id: parsed.data.id }, { status: 200 });
-    } catch (err) {
-      return handleRouteError(err);
-    }
-  }
-
-  return { GET, POST, PATCH, DELETE };
 }
 
-const defaultHandlers = createRebacRouteHandlers();
-export const GET = defaultHandlers.GET;
-export const POST = defaultHandlers.POST;
-export const PATCH = defaultHandlers.PATCH;
-export const DELETE = defaultHandlers.DELETE;
+export {handle as GET,handle as POST,handle as PATCH,handle as DELETE};
